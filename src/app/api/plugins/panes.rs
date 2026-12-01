@@ -7,6 +7,9 @@ use crate::api::schema::{
 };
 use crate::app::App;
 
+/// The env a plugin pane starts with, and the part of it its caller gave (what the pane remembers as its launch env).
+type PluginPaneEnv = (Vec<(String, String)>, Vec<(String, String)>);
+
 impl App {
     pub(super) fn open_plugin_popup_pane(
         &mut self,
@@ -253,7 +256,7 @@ impl App {
         cwd: &std::path::Path,
         env: std::collections::HashMap<String, String>,
         context: &PluginInvocationContext,
-    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), (String, String)> {
+    ) -> Result<PluginPaneEnv, (String, String)> {
         let mut env = super::super::env::normalize_launch_env(env)?;
         // What the caller gave and herdr does not override: the pane remembers this much as its launch env, and none of what
         // herdr adds below (`PWD`, the plugin's paths and identity, the socket path).
