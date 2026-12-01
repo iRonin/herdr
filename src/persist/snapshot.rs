@@ -448,7 +448,7 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
-    strip_agent_ended_marks(&mut value);
+    strip_unfingerprinted_pane_fields(&mut value);
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
@@ -457,10 +457,10 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
-/// Removes every pane's `agent_ended` mark from a serialized snapshot. The mark takes no part in the layout fingerprint: a build
-/// that does not know it ignores it and computes the fingerprint of the file without it, so a fingerprint that included it
-/// would make that build discard the history file the first time it starts after a rollback.
-fn strip_agent_ended_marks(snapshot: &mut serde_json::Value) {
+/// Removes from a serialized snapshot every pane field that takes no part in the layout fingerprint: the `agent_ended` mark and
+/// the saved `launch_env`. A build that does not know a field ignores it and computes the fingerprint of the file without it, so
+/// a fingerprint that included one would make that build discard the history file the first time it starts after a rollback.
+fn strip_unfingerprinted_pane_fields(snapshot: &mut serde_json::Value) {
     let Some(workspaces) = snapshot
         .get_mut("workspaces")
         .and_then(serde_json::Value::as_array_mut)
@@ -484,6 +484,7 @@ fn strip_agent_ended_marks(snapshot: &mut serde_json::Value) {
             for pane in panes.values_mut() {
                 if let Some(pane) = pane.as_object_mut() {
                     pane.remove("agent_ended");
+                    pane.remove("launch_env");
                 }
             }
         }

@@ -14,6 +14,7 @@ use crate::render_signal::RenderSignal;
 use crate::terminal::{TerminalId, TerminalRuntime, TerminalState};
 use crate::workspace::Workspace;
 
+use super::launch_env::restored_pairs;
 use super::snapshot::{
     PaneAgentResumeSnapshot, PaneAgentSessionSnapshot, PaneHistorySnapshot, TabHistorySnapshot,
     WorkspaceHistorySnapshot,
@@ -39,6 +40,8 @@ struct RestoreRuntimeContext<'a> {
     scrollback_limit_bytes: usize,
     shell_config: crate::pane::PaneShellConfig<'a>,
     resume_agents_on_restore: bool,
+    /// `[session] restore_pane_launch_env`: the launch-env names a restored pane gets back.
+    launch_env_names: &'a [String],
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
@@ -103,7 +106,7 @@ pub fn restore_with_launch_env(
     default_shell: &str,
     shell_mode: crate::config::ShellModeConfig,
     resume_agents_on_restore: bool,
-    _launch_env_names: &[String],
+    launch_env_names: &[String],
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
@@ -117,6 +120,7 @@ pub fn restore_with_launch_env(
         scrollback_limit_bytes,
         crate::pane::PaneShellConfig::new(default_shell, shell_mode),
         resume_agents_on_restore,
+        launch_env_names,
         &mut imported_panes,
         events,
         render_notify,
@@ -130,7 +134,7 @@ pub fn restore_handoff(
     scrollback_limit_bytes: usize,
     default_shell: &str,
     shell_mode: crate::config::ShellModeConfig,
-    _launch_env_names: &[String],
+    launch_env_names: &[String],
     imports: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -144,6 +148,7 @@ pub fn restore_handoff(
         scrollback_limit_bytes,
         crate::pane::PaneShellConfig::new(default_shell, shell_mode),
         true,
+        launch_env_names,
         imports,
         events,
         render_notify,
@@ -227,6 +232,7 @@ fn restore_with_imports_strict(
     scrollback_limit_bytes: usize,
     shell_config: crate::pane::PaneShellConfig<'_>,
     resume_agents_on_restore: bool,
+    launch_env_names: &[String],
     imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -240,6 +246,7 @@ fn restore_with_imports_strict(
         scrollback_limit_bytes,
         shell_config,
         resume_agents_on_restore,
+        launch_env_names,
         imported_panes,
         events,
         render_notify,
@@ -267,6 +274,7 @@ fn restore_with_imports(
     scrollback_limit_bytes: usize,
     shell_config: crate::pane::PaneShellConfig<'_>,
     resume_agents_on_restore: bool,
+    launch_env_names: &[String],
     imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -280,6 +288,7 @@ fn restore_with_imports(
         scrollback_limit_bytes,
         shell_config,
         resume_agents_on_restore,
+        launch_env_names,
         imported_panes,
         events,
         render_notify,
@@ -296,6 +305,7 @@ fn restore_with_imports_and_failures(
     scrollback_limit_bytes: usize,
     shell_config: crate::pane::PaneShellConfig<'_>,
     resume_agents_on_restore: bool,
+    launch_env_names: &[String],
     imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -326,6 +336,7 @@ fn restore_with_imports_and_failures(
             scrollback_limit_bytes,
             shell_config,
             resume_agents_on_restore,
+            launch_env_names,
             events: events.clone(),
             render_notify: render_notify.clone(),
             render_dirty: render_dirty.clone(),
@@ -488,9 +499,10 @@ fn unavailable_restored_terminal(
     pane: Option<&super::snapshot::PaneSnapshot>,
     cwd: PathBuf,
     reason: String,
+    launch_env: Vec<(String, String)>,
 ) -> TerminalState {
     warn!(cwd = %cwd.display(), reason = %reason, "preserving unavailable restored pane");
-    let mut terminal = TerminalState::new(TerminalId::alloc(), cwd);
+    let mut terminal = TerminalState::new(TerminalId::alloc(), cwd).with_launch_env(launch_env);
     terminal.restore_error = Some(reason);
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
@@ -558,6 +570,12 @@ fn restore_tab(
     for id in &pane_ids {
         let old_id = reverse_id_map.get(id);
         let saved_pane = old_id.and_then(|old_id| snap.panes.get(old_id));
+        // The launch env the pane gets back: what it was saved with, limited to the names `[session] restore_pane_launch_env`
+        // lists. The terminal remembers it either way, so the next save writes it again, and so does a placeholder for a pane
+        // that cannot start, as it keeps the launch command.
+        let restored_env = saved_pane
+            .map(|pane| restored_pairs(&pane.launch_env, runtime_context.launch_env_names))
+            .unwrap_or_default();
         let saved_cwd = saved_pane
             .map(|p| p.cwd.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
@@ -570,6 +588,7 @@ fn restore_tab(
                 cwd,
                 "Saved directory is unavailable. Restore the directory and restart this session."
                     .into(),
+                restored_env,
             );
             panes.insert(*id, PaneState::new(terminal.id.clone()));
             terminals.push(terminal);
@@ -616,13 +635,13 @@ fn restore_tab(
             .map(String::as_str);
         let launch_env = public_pane_id
             .map(|pane_id| {
-                PaneLaunchEnv::from_extra(Vec::new()).with_identity(
+                PaneLaunchEnv::from_extra(restored_env.clone()).with_identity(
                     workspace_id.to_string(),
                     crate::workspace::public_tab_id_for_number(workspace_id, number),
                     pane_id.to_string(),
                 )
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| PaneLaunchEnv::from_extra(restored_env.clone()));
         let imported_runtime = old_pane_id.and_then(|old_id| imported_panes.remove(&old_id));
         let was_imported = imported_runtime.is_some();
         #[cfg(unix)]
@@ -645,7 +664,8 @@ fn restore_tab(
         if let Some(plan) = pending_native_agent_restore {
             let terminal_id = TerminalId::alloc();
             let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone())
-                .with_pending_agent_resume_plan(plan);
+                .with_pending_agent_resume_plan(plan)
+                .with_launch_env(restored_env);
             // Carry the original launch command forward so replayed flags survive
             // repeated restarts. Native resume does not enable handoff respawn.
             if let Some(argv) = saved_launch_argv.clone() {
@@ -745,7 +765,8 @@ fn restore_tab(
         match runtime_result {
             Ok(runtime) => {
                 let terminal_id = TerminalId::alloc();
-                let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
+                let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone())
+                    .with_launch_env(restored_env);
                 if was_imported {
                     if let Some(argv) = saved_launch_argv {
                         terminal = terminal.with_launch_argv(argv);
@@ -830,6 +851,7 @@ fn restore_tab(
                     let terminal = unavailable_restored_terminal(
                         saved_pane, cwd,
                         format!("Could not start the saved shell: {e}. Fix the shell configuration and restart this session."),
+                        restored_env,
                     );
                     panes.insert(*id, PaneState::new(terminal.id.clone()));
                     terminals.push(terminal);

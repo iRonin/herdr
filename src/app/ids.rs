@@ -43,8 +43,15 @@ impl App {
         &self,
         terminal_id: &crate::terminal::TerminalId,
     ) -> Vec<(String, String)> {
-        let _ = terminal_id;
-        Vec::new()
+        let Some(terminal) = self.state.terminals.get(terminal_id) else {
+            return Vec::new();
+        };
+        terminal
+            .launch_env
+            .iter()
+            .filter(|(name, _)| self.state.restore_pane_launch_env.contains(name))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn pane_launch_env(

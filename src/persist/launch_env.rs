@@ -94,8 +94,11 @@ pub(crate) fn restored_pairs(
     saved: &BTreeMap<String, String>,
     allowed: &[String],
 ) -> Vec<(String, String)> {
-    let _ = (saved, allowed);
-    Vec::new()
+    saved
+        .iter()
+        .filter(|(name, value)| allowed.contains(name) && !value.contains('\0'))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 /// Writes, into a snapshot captured from `workspaces`, the launch-env pairs of every pane that `allowed` lists
@@ -107,7 +110,30 @@ pub fn annotate_launch_env(
     terminals: &HashMap<TerminalId, TerminalState>,
     allowed: &[String],
 ) {
-    let _ = (snapshot, workspaces, terminals, allowed);
+    if allowed.is_empty() {
+        return;
+    }
+    for (snapshot_workspace, workspace) in snapshot.workspaces.iter_mut().zip(workspaces) {
+        for (snapshot_tab, tab) in snapshot_workspace.tabs.iter_mut().zip(&workspace.tabs) {
+            for pane_id in tab.panes.keys() {
+                let Some(terminal) = tab
+                    .terminal_id(*pane_id)
+                    .and_then(|terminal_id| terminals.get(terminal_id))
+                else {
+                    continue;
+                };
+                let Some(pane) = snapshot_tab.panes.get_mut(&pane_id.raw()) else {
+                    continue;
+                };
+                pane.launch_env = terminal
+                    .launch_env
+                    .iter()
+                    .filter(|(name, _)| allowed.contains(name))
+                    .cloned()
+                    .collect();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
