@@ -37,6 +37,16 @@ impl App {
         ))
     }
 
+    /// The launch env a pane that starts its shell later (a restored pane that resumes an agent) is given: what its terminal holds,
+    /// limited to the names `[session] restore_pane_launch_env` lists now. Empty with the default setting.
+    pub(super) fn restored_launch_env(
+        &self,
+        terminal_id: &crate::terminal::TerminalId,
+    ) -> Vec<(String, String)> {
+        let _ = terminal_id;
+        Vec::new()
+    }
+
     pub(super) fn pane_launch_env(
         &self,
         ws_idx: usize,

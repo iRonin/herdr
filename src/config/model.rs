@@ -446,6 +446,10 @@ pub struct SessionConfig {
     /// upstream: every saved pane comes back). Read once, when the server starts and restores its session; the saves a running
     /// server makes follow the live value. A bad value is reported by `herdr config check` and keeps the other settings.
     pub skip_ended_agent_panes_on_restore: crate::agent_resume::SkipEndedPanes,
+    /// The names of the launch-env variables (`--env NAME=value`) a pane keeps across a server restart. Default: an empty list (as
+    /// upstream: a restored pane starts with none of its launch env). Only the listed names are written to session.json. A save
+    /// and a restore follow the live value. A bad value is reported by `herdr config check` and keeps the other settings.
+    pub restore_pane_launch_env: crate::persist::RestorePaneLaunchEnv,
 }
 
 fn default_stop_timeout_ms() -> u64 {
@@ -461,6 +465,7 @@ impl Default for SessionConfig {
             log_retained_files: crate::logging::LogRetention::default(),
             close_pane_when_resumed_agent_exits: crate::agent_resume::CloseResumedPane::default(),
             skip_ended_agent_panes_on_restore: crate::agent_resume::SkipEndedPanes::default(),
+            restore_pane_launch_env: crate::persist::RestorePaneLaunchEnv::default(),
         }
     }
 }
@@ -1985,6 +1990,104 @@ stop_timeout_ms = 5000
                 !diagnostics[0].contains("using defaults"),
                 "{diagnostics:?}"
             );
+            assert!(
+                !diagnostics[0].contains("keeping current config"),
+                "{diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_pane_launch_env_defaults_to_an_empty_list_as_upstream_and_parses() {
+        let default_config: Config = toml::from_str("").unwrap();
+        assert!(default_config
+            .session
+            .restore_pane_launch_env
+            .names()
+            .is_empty());
+        assert_eq!(
+            default_config.session.restore_pane_launch_env.problem(),
+            None
+        );
+        assert!(Config::default()
+            .session
+            .restore_pane_launch_env
+            .names()
+            .is_empty());
+
+        for (value, names) in [
+            ("[]", vec![]),
+            ("[\"ZDOTDIR\"]", vec!["ZDOTDIR"]),
+            ("[\"ZDOTDIR\", \"LANG\"]", vec!["ZDOTDIR", "LANG"]),
+            // A repeated name is kept once, in the order of its first mention.
+            ("[\"LANG\", \"ZDOTDIR\", \"LANG\"]", vec!["LANG", "ZDOTDIR"]),
+            // A name is exact: no case folding, no pattern.
+            ("[\"zdotdir\", \"Z*\"]", vec!["zdotdir", "Z*"]),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[session]\nrestore_pane_launch_env = {value}\n")).unwrap();
+            assert_eq!(
+                config.session.restore_pane_launch_env.names(),
+                names.as_slice(),
+                "{value}"
+            );
+            assert!(config.collect_diagnostics().is_empty(), "{value}");
+        }
+    }
+
+    /// A wrong value is that key's problem alone, and the list stays empty. If it were a parse error, herdr would fall back to
+    /// the defaults for every setting in the file, and one of them can be the program name it detects the Pi agent by.
+    #[test]
+    fn a_bad_restore_pane_launch_env_value_parses_empty_and_is_reported_as_a_diagnostic() {
+        for (value, problem) in [
+            (
+                "\"ZDOTDIR\"",
+                "session.restore_pane_launch_env must be a list of environment variable names (got string); keeping it empty",
+            ),
+            (
+                "true",
+                "session.restore_pane_launch_env must be a list of environment variable names (got boolean); keeping it empty",
+            ),
+            (
+                "1",
+                "session.restore_pane_launch_env must be a list of environment variable names (got integer); keeping it empty",
+            ),
+            (
+                "{ ZDOTDIR = \"/a\" }",
+                "session.restore_pane_launch_env must be a list of environment variable names (got table); keeping it empty",
+            ),
+            (
+                "[\"ZDOTDIR\", 1]",
+                "session.restore_pane_launch_env must hold only strings (found integer); keeping it empty",
+            ),
+            // One bad name makes the whole list empty: a half-applied allowlist is no allowlist anyone wrote.
+            (
+                "[\"ZDOTDIR\", \"\"]",
+                "session.restore_pane_launch_env holds \"\", which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty",
+            ),
+            (
+                "[\"ZDOTDIR\", \"A=B\"]",
+                "session.restore_pane_launch_env holds \"A=B\", which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty",
+            ),
+            (
+                "[\"ZDOTDIR\", \"A\\u0000B\"]",
+                "session.restore_pane_launch_env holds \"A\\0B\", which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty",
+            ),
+        ] {
+            let toml = format!("[session]\nrestore_pane_launch_env = {value}\nstop_timeout_ms = 5000\n[agent]\npi_program = \"custom-pi\"\n");
+            let config: Config = toml::from_str(&toml)
+                .unwrap_or_else(|err| panic!("{value} must not fail the whole config: {err}"));
+            assert!(
+                config.session.restore_pane_launch_env.names().is_empty(),
+                "{value}"
+            );
+            assert_eq!(config.session.stop_timeout_ms, 5000, "{value}");
+            assert_eq!(config.agent.pi_program, "custom-pi", "{value}");
+            let diagnostics = config.collect_diagnostics();
+            assert_eq!(diagnostics, vec![problem.to_string()], "{value}");
+            // `config_diagnostic_summary` words its notice from these phrases: a bad value for this one key must not claim that
+            // the defaults are in use.
+            assert!(!diagnostics[0].contains("using defaults"), "{diagnostics:?}");
             assert!(
                 !diagnostics[0].contains("keeping current config"),
                 "{diagnostics:?}"

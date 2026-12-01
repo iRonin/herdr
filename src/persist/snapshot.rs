@@ -116,6 +116,12 @@ pub struct PaneSnapshot {
     /// otherwise, and it takes no part in the layout fingerprint (an older build that ignores it computes the same one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_ended: bool,
+    /// The launch env (`--env NAME=value`) the pane's process was started with, limited to the names
+    /// `[session] restore_pane_launch_env` lists. Only a save that runs with that setting naming a variable of the pane writes it,
+    /// so it is never in the file otherwise; it takes no part in the layout fingerprint (an older build that ignores it computes
+    /// the same one). A map, so the file is deterministic.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub launch_env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,6 +400,7 @@ fn capture_tab(
                 agent_resume,
                 launch_argv,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
     }
@@ -844,6 +851,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: true,
+                launch_env: Default::default(),
             },
         );
         assert_ne!(
@@ -1048,6 +1056,7 @@ mod tests {
             agent_resume: None,
             launch_argv: None,
             agent_ended: false,
+            launch_env: Default::default(),
         };
         SessionSnapshot {
             version: SNAPSHOT_VERSION,
@@ -1281,6 +1290,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
         panes.insert(
@@ -1294,6 +1304,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
 
@@ -1981,6 +1992,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
         panes.insert(
@@ -1996,6 +2008,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
 

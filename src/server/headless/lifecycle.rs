@@ -69,13 +69,15 @@ impl HeadlessServer {
             }
         }
 
-        let snapshot = crate::persist::capture(
+        let mut snapshot = crate::persist::capture(
             &self.app.state.workspaces,
             &self.app.state.terminals,
             &self.app.terminal_runtimes,
             self.app.state.active,
             self.app.state.selected,
         );
+        // The new server restores its panes from this snapshot, so it carries the launch env the setting lists, as a save does.
+        self.app.annotate_launch_env(&mut snapshot);
 
         let mut handoff_entries = Vec::new();
         for (terminal_id, runtime) in self.app.terminal_runtimes.iter() {

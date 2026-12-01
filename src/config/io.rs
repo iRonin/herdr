@@ -430,6 +430,13 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
             .problem()
             .map(str::to_string),
     );
+    diagnostics.extend(
+        config
+            .session
+            .restore_pane_launch_env
+            .problem()
+            .map(str::to_string),
+    );
 
     Ok(LoadedConfig {
         config,
@@ -1238,6 +1245,78 @@ ssh_config_files = ["~/.config/my host/ssh_config", "/etc/extra_config"]
                     .session
                     .skip_ended_agent_panes_on_restore
                     .enabled());
+                assert!(live.diagnostics.is_empty(), "{:?}", live.diagnostics);
+            },
+        );
+    }
+
+    /// A wrong value for `restore_pane_launch_env` is reported for that key alone, at startup and on a reload, and the list stays
+    /// empty. Any other wrong type would make the startup load fall back to the defaults for EVERY setting (a parse error).
+    #[test]
+    fn a_bad_restore_pane_launch_env_value_is_reported_without_resetting_other_settings() {
+        for bad in [
+            "\"ZDOTDIR\"",
+            "1",
+            "[\"ZDOTDIR\", 1]",
+            "[\"A=B\"]",
+            "[\"\"]",
+        ] {
+            let content = format!("[session]\nrestore_pane_launch_env = {bad}\nstop_timeout_ms = 5000\n[agent]\npi_program = \"custom-pi\"\n");
+            with_config_file(Some(&content), || {
+                let startup = Config::load();
+                assert_eq!(startup.config.agent.pi_program, "custom-pi", "{bad}");
+                assert_eq!(startup.config.session.stop_timeout_ms, 5000, "{bad}");
+                assert!(
+                    startup
+                        .config
+                        .session
+                        .restore_pane_launch_env
+                        .names()
+                        .is_empty(),
+                    "{bad}"
+                );
+                assert_eq!(
+                    startup.diagnostics.len(),
+                    1,
+                    "{bad}: {:?}",
+                    startup.diagnostics
+                );
+                assert!(
+                    startup.diagnostics[0].starts_with("session.restore_pane_launch_env "),
+                    "{bad}: {:?}",
+                    startup.diagnostics
+                );
+
+                let live = load_live_config().unwrap();
+                assert_eq!(live.config.agent.pi_program, "custom-pi", "{bad}");
+                assert_eq!(live.config.session.stop_timeout_ms, 5000, "{bad}");
+                assert!(
+                    live.config
+                        .session
+                        .restore_pane_launch_env
+                        .names()
+                        .is_empty(),
+                    "{bad}"
+                );
+                assert_eq!(live.diagnostics, startup.diagnostics, "{bad}");
+                assert!(live.invalid_sections.is_empty(), "{bad}");
+            });
+        }
+
+        with_config_file(
+            Some("[session]\nrestore_pane_launch_env = [\"ZDOTDIR\", \"LANG\"]\n"),
+            || {
+                let startup = Config::load();
+                assert_eq!(
+                    startup.config.session.restore_pane_launch_env.names(),
+                    ["ZDOTDIR", "LANG"]
+                );
+                assert!(startup.diagnostics.is_empty(), "{:?}", startup.diagnostics);
+                let live = load_live_config().unwrap();
+                assert_eq!(
+                    live.config.session.restore_pane_launch_env.names(),
+                    ["ZDOTDIR", "LANG"]
+                );
                 assert!(live.diagnostics.is_empty(), "{:?}", live.diagnostics);
             },
         );

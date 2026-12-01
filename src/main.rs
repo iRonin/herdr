@@ -472,6 +472,13 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # drops panes keeps a copy of the old session.json in session-backups. Read when the server starts.
 # skip_ended_agent_panes_on_restore = false
 
+# The names of the launch-env variables (`--env NAME=value` on `herdr tab create`, `pane split` and
+# `workspace create`) that a pane keeps across a server restart. Only the names listed here are
+# written to session.json and given back to the restored pane's shell; any other variable a pane was
+# started with is dropped at a restart, and the default, an empty list, keeps none. Take care to list
+# only values that are fine to store in that file.
+# restore_pane_launch_env = []
+
 [remote]
 # Whether herdr manages the ssh config used for `herdr --remote`.
 # When true (default), herdr runs remote ssh through a generated config that

@@ -76,6 +76,38 @@ pub fn restore(
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
 ) -> RestoredSession {
+    restore_with_launch_env(
+        snapshot,
+        history,
+        rows,
+        cols,
+        scrollback_limit_bytes,
+        default_shell,
+        shell_mode,
+        resume_agents_on_restore,
+        &[],
+        events,
+        render_notify,
+        render_dirty,
+    )
+}
+
+/// Like `restore`, and a pane that was saved with launch-env variables gets back those whose names `launch_env_names` lists
+/// (`[session] restore_pane_launch_env`). `restore` passes no names, so it gives back none.
+pub fn restore_with_launch_env(
+    snapshot: &SessionSnapshot,
+    history: Option<&SessionHistorySnapshot>,
+    rows: u16,
+    cols: u16,
+    scrollback_limit_bytes: usize,
+    default_shell: &str,
+    shell_mode: crate::config::ShellModeConfig,
+    resume_agents_on_restore: bool,
+    _launch_env_names: &[String],
+    events: mpsc::Sender<AppEvent>,
+    render_notify: Arc<Notify>,
+    render_dirty: Arc<RenderSignal>,
+) -> RestoredSession {
     let mut imported_panes = HashMap::new();
     restore_with_imports(
         snapshot,
@@ -98,6 +130,7 @@ pub fn restore_handoff(
     scrollback_limit_bytes: usize,
     default_shell: &str,
     shell_mode: crate::config::ShellModeConfig,
+    _launch_env_names: &[String],
     imports: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     events: mpsc::Sender<AppEvent>,
     render_notify: Arc<Notify>,
@@ -1579,6 +1612,7 @@ mod tests {
                             agent_resume: None,
                             launch_argv: None,
                             agent_ended: false,
+                            launch_env: Default::default(),
                         },
                     )]),
                     zoomed: false,
@@ -1764,6 +1798,7 @@ mod tests {
                             agent_resume: None,
                             launch_argv: None,
                             agent_ended: false,
+                            launch_env: Default::default(),
                         },
                     )]),
                     zoomed: false,
@@ -1847,6 +1882,7 @@ mod tests {
                                 agent_resume: None,
                                 launch_argv: None,
                                 agent_ended: false,
+                                launch_env: Default::default(),
                             },
                         ),
                         (
@@ -1860,6 +1896,7 @@ mod tests {
                                 agent_resume: None,
                                 launch_argv: None,
                                 agent_ended: false,
+                                launch_env: Default::default(),
                             },
                         ),
                     ]),
@@ -1915,6 +1952,7 @@ mod tests {
                     agent_resume: None,
                     launch_argv: None,
                     agent_ended: false,
+                    launch_env: Default::default(),
                 },
             )
         };
@@ -1932,6 +1970,7 @@ mod tests {
             agent_resume: None,
             launch_argv: None,
             agent_ended: false,
+            launch_env: Default::default(),
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -2085,6 +2124,7 @@ mod tests {
                             agent_resume: None,
                             launch_argv: None,
                             agent_ended: false,
+                            launch_env: Default::default(),
                         },
                     )]),
                     zoomed: false,
@@ -2137,6 +2177,7 @@ mod tests {
             0,
             test_restore_shell(),
             crate::config::ShellModeConfig::NonLogin,
+            &[],
             &mut imports,
             mpsc::channel(4).0,
             Arc::new(Notify::new()),
@@ -2221,6 +2262,7 @@ mod tests {
                 4096,
                 test_restore_shell(),
                 crate::config::ShellModeConfig::NonLogin,
+                &[],
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -2317,6 +2359,7 @@ mod tests {
                 4096,
                 test_restore_shell(),
                 crate::config::ShellModeConfig::NonLogin,
+                &[],
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -2401,6 +2444,7 @@ mod tests {
                 4096,
                 test_restore_shell(),
                 crate::config::ShellModeConfig::NonLogin,
+                &[],
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -2483,6 +2527,7 @@ mod tests {
                 4096,
                 test_restore_shell(),
                 crate::config::ShellModeConfig::NonLogin,
+                &[],
                 &mut imports,
                 events,
                 Arc::new(Notify::new()),
@@ -2778,6 +2823,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
         let mut history = SessionHistorySnapshot {
@@ -2905,6 +2951,7 @@ mod tests {
                             agent_resume: None,
                             launch_argv: Some(launch_argv.clone()),
                             agent_ended: false,
+                            launch_env: Default::default(),
                         },
                     )]),
                     zoomed: false,

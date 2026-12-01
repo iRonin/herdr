@@ -474,7 +474,7 @@ impl App {
                     );
                 }
             }
-            let (ws, terminals, terminal_runtimes) = crate::persist::restore(
+            let (ws, terminals, terminal_runtimes) = crate::persist::restore_with_launch_env(
                 &snap,
                 history.as_ref(),
                 24,
@@ -483,6 +483,7 @@ impl App {
                 &config.terminal.default_shell,
                 config.terminal.shell_mode,
                 config.session.resume_agents_on_restore,
+                config.session.restore_pane_launch_env.names(),
                 event_tx.clone(),
                 render_notify.clone(),
                 render_dirty.clone(),
@@ -605,6 +606,7 @@ impl App {
                 .session
                 .skip_ended_agent_panes_on_restore
                 .enabled(),
+            restore_pane_launch_env: config.session.restore_pane_launch_env.names().to_vec(),
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
             new_terminal_cwd: config.terminal.new_cwd.clone(),
@@ -785,6 +787,7 @@ impl App {
             config.advanced.scrollback_limit_bytes,
             &config.terminal.default_shell,
             config.terminal.shell_mode,
+            config.session.restore_pane_launch_env.names(),
             imports,
             app.event_tx.clone(),
             app.render_notify.clone(),
@@ -1002,6 +1005,8 @@ impl App {
                 config.session.close_pane_when_resumed_agent_exits.enabled();
             self.state.skip_ended_agent_panes_on_restore =
                 config.session.skip_ended_agent_panes_on_restore.enabled();
+            self.state.restore_pane_launch_env =
+                config.session.restore_pane_launch_env.names().to_vec();
         }
 
         if !invalid_section("session")
@@ -2432,6 +2437,84 @@ mod tests {
         .unwrap();
         app.reload_config();
         assert!(!app.state.skip_ended_agent_panes_on_restore);
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn app_copies_restore_pane_launch_env_from_config() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        assert!(app.state.restore_pane_launch_env.is_empty());
+
+        let config: Config =
+            toml::from_str("[session]\nrestore_pane_launch_env = [\"ZDOTDIR\", \"LANG\"]\n")
+                .unwrap();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = App::new(
+            &config,
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        assert_eq!(app.state.restore_pane_launch_env, ["ZDOTDIR", "LANG"]);
+    }
+
+    /// The saves read the list from the app state, so a reload must reach it; a bad value empties it and names itself without
+    /// touching the other settings in the section.
+    #[test]
+    fn reload_config_updates_restore_pane_launch_env() {
+        let _guard = config_env_lock().lock().unwrap();
+        let path = temp_config_path("reload-config-restore-env");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+        let mut app = test_app();
+        assert!(app.state.restore_pane_launch_env.is_empty());
+
+        std::fs::write(
+            &path,
+            "[session]\nrestore_pane_launch_env = [\"ZDOTDIR\"]\n",
+        )
+        .unwrap();
+        let report = app.reload_config();
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Applied);
+        assert_eq!(app.state.restore_pane_launch_env, ["ZDOTDIR"]);
+
+        std::fs::write(
+            &path,
+            "[session]\nrestore_pane_launch_env = \"ZDOTDIR\"\n[agent]\npi_program = \"custom-pi\"\n",
+        )
+        .unwrap();
+        let report = app.reload_config();
+        assert_eq!(report.status, crate::config::ConfigReloadStatus::Partial);
+        assert_eq!(
+            report.diagnostics,
+            vec!["session.restore_pane_launch_env must be a list of environment variable names (got string); keeping it empty".to_string()]
+        );
+        assert!(app.state.restore_pane_launch_env.is_empty());
+        assert_eq!(app.state.pi_program, "custom-pi");
+
+        std::fs::write(
+            &path,
+            "[session]\nrestore_pane_launch_env = [\"ZDOTDIR\", \"LANG\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            app.reload_config().status,
+            crate::config::ConfigReloadStatus::Applied
+        );
+        assert_eq!(app.state.restore_pane_launch_env, ["ZDOTDIR", "LANG"]);
+        std::fs::write(&path, "[session]\nrestore_pane_launch_env = []\n").unwrap();
+        app.reload_config();
+        assert!(app.state.restore_pane_launch_env.is_empty());
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
