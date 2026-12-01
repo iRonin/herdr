@@ -710,6 +710,28 @@ With the setting on:
 - Idle shells that were already in a saved layout before the setting was on carry no mark and come back as before. Herdr does not close them; close them yourself.
 - A value that is not `true` or `false` is reported by `herdr config check`, keeps the setting off, and does not affect other settings.
 
+## Keeping a pane's launch variables when the session is restored
+
+A pane that is started with `herdr tab create --env NAME=value`, `herdr pane split --env NAME=value`, `herdr workspace create --env NAME=value`, or the `env` of a pane in the `layout.apply` socket API method has those variables in its shell. A server restart starts every pane afresh, and by default the restored pane has none of them. To keep chosen variables across a restart, list their names:
+
+```toml
+[session]
+restore_pane_launch_env = ["ZDOTDIR"]
+```
+
+The default is `[]`, which changes nothing: no variable is saved, a restored pane starts with none of its launch variables, and `session.json` never carries the `launch_env` key described below.
+
+With names listed:
+
+- A save writes, for each pane, the variables whose name is in the list, under `launch_env` in `session.json`. A variable whose name is not in the list is never written, whatever its value. There is no way to keep every variable: `--env` is a natural way to hand a secret to a pane, and `session.json` is an ordinary file in the config folder that other users of the machine may be able to read. List only variables whose values are fine to keep there.
+- A server restart gives each restored pane back the saved variables that the list still names, in the shell it starts. A variable taken out of the list after a save is not given back, even while the file still holds it. The pane remembers what it was given, so the next save writes it again and a second restart still has it.
+- This includes a pane that resumes its Agent at the restart (`[session] resume_agents_on_restore`): the shell that Herdr starts for the resume command has the variables. A pane whose saved directory is gone keeps them too, for the restart that finds the directory again.
+- Only variables you set with `--env` are saved. The variables Herdr itself gives every pane (`HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, `HERDR_PANE_ID` and the others that start with `HERDR_`) are set again at every start and are never written.
+- A live handoff to a new server keeps each pane's process, so its variables are already right. The new server also remembers the ones the list names, so its saves still write them and a restart after the handoff still has them.
+- The server reads the list when it starts and again on a config reload. A save follows a reload. A restore uses the list from the start of the server, except that the shell of a pane that resumes its Agent a little later (see `startup_per_agent_delay_ms`) uses the list as it is when that shell starts. A variable that was not in the list when a restart restored a pane is not remembered by that pane, so adding the name later does not bring it back; panes created afterwards with `--env` are not affected.
+- Older Herdr versions ignore both the key and the saved variables, and a file written with them is read as before.
+- A value that is not a list of strings, or a name that is empty or contains `=` or a NUL byte, is reported by `herdr config check` and by a config reload. The list stays empty and no other setting is affected.
+
 ## IME cursor tracking
 
 On macOS, AI Agent TUIs that hide the hardware cursor can prevent native input-method candidate windows from following the focused pane. Reveal a cursor anchor for those panes with:
