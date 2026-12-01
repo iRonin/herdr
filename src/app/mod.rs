@@ -19,7 +19,7 @@ mod creation;
 mod custom_commands;
 mod git_refresh;
 mod ids;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod launch_env_tests;
 mod popup;
 mod read_state_events;

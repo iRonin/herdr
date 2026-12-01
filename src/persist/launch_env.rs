@@ -55,8 +55,17 @@ impl RestorePaneLaunchEnv {
                 ));
             };
             if !is_valid_name(name) {
+                // An entry like "API_KEY=sk-..." is a variable assigned, and what follows the '=' can be a secret: the report
+                // names the part before it and never repeats the rest.
+                let entry = match name.split_once('=') {
+                    Some((before, _)) => format!(
+                        "an entry that starts with \"{}=\" (what follows the '=' is not shown)",
+                        before.escape_debug()
+                    ),
+                    None => format!("{name:?}"),
+                };
                 return Self::invalid(format!(
-                    "session.restore_pane_launch_env holds {name:?}, which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty"
+                    "session.restore_pane_launch_env holds {entry}, which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty"
                 ));
             }
             if !names.contains(name) {
@@ -134,6 +143,17 @@ pub fn annotate_launch_env(
             }
         }
     }
+}
+
+/// True when a pane of the snapshot carries a launch-env pair. Such a file may hold a secret, so it is written readable by its
+/// owner only.
+pub(super) fn carries_launch_env(snapshot: &SessionSnapshot) -> bool {
+    snapshot
+        .workspaces
+        .iter()
+        .flat_map(|workspace| &workspace.tabs)
+        .flat_map(|tab| tab.panes.values())
+        .any(|pane| !pane.launch_env.is_empty())
 }
 
 #[cfg(test)]

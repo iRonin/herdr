@@ -17,7 +17,7 @@ impl App {
     ) -> String {
         let context = self.current_plugin_context("plugin-pane");
         let cwd = self.plugin_pane_cwd(plugin, params.cwd);
-        let extra_env =
+        let (extra_env, _) =
             match self.plugin_pane_launch_env(plugin, &pane.id, &cwd, params.env, &context) {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
@@ -50,7 +50,7 @@ impl App {
     ) -> String {
         let context = self.current_plugin_context("plugin-pane");
         let cwd = self.plugin_pane_cwd(plugin, params.cwd);
-        let extra_env =
+        let (extra_env, given_env) =
             match self.plugin_pane_launch_env(plugin, &pane.id, &cwd, params.env, &context) {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
@@ -76,6 +76,7 @@ impl App {
             new_pane,
             plugin.plugin_id.clone(),
             pane,
+            given_env,
         )
     }
 
@@ -103,7 +104,7 @@ impl App {
         };
         let context = self.plugin_context_for_pane(ws_idx, target_pane, "plugin-pane");
         let cwd = self.plugin_pane_cwd(plugin, params.cwd);
-        let extra_env =
+        let (extra_env, given_env) =
             match self.plugin_pane_launch_env(plugin, &pane.id, &cwd, params.env, &context) {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
@@ -178,6 +179,7 @@ impl App {
             new_pane,
             plugin.plugin_id.clone(),
             pane,
+            given_env,
         )
     }
 
@@ -200,7 +202,7 @@ impl App {
         };
         let cwd = self.plugin_pane_cwd(plugin, params.cwd);
         let context = self.plugin_context_for_workspace(ws_idx, "plugin-pane");
-        let extra_env =
+        let (extra_env, given_env) =
             match self.plugin_pane_launch_env(plugin, &pane.id, &cwd, params.env, &context) {
                 Ok(env) => env,
                 Err((code, message)) => return encode_error(id, &code, message),
@@ -240,6 +242,7 @@ impl App {
             new_pane,
             plugin.plugin_id.clone(),
             pane,
+            given_env,
         )
     }
 
@@ -250,8 +253,15 @@ impl App {
         cwd: &std::path::Path,
         env: std::collections::HashMap<String, String>,
         context: &PluginInvocationContext,
-    ) -> Result<Vec<(String, String)>, (String, String)> {
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), (String, String)> {
         let mut env = super::super::env::normalize_launch_env(env)?;
+        // What the caller gave and herdr does not override: the pane remembers this much as its launch env, and none of what
+        // herdr adds below (`PWD`, the plugin's paths and identity, the socket path).
+        let given_env: Vec<(String, String)> = env
+            .iter()
+            .filter(|(key, _)| !plugin_pane_protected_env_key(key))
+            .cloned()
+            .collect();
         crate::platform::set_default_plugin_pane_pwd(&mut env, cwd);
         let context_json = serde_json::to_string(&context)
             .map_err(|err| ("invalid_plugin_context".to_string(), err.to_string()))?;
@@ -276,7 +286,7 @@ impl App {
                 current_exe.display().to_string(),
             ));
         }
-        Ok(env)
+        Ok((env, given_env))
     }
 
     fn finish_plugin_pane_open(
@@ -288,9 +298,10 @@ impl App {
         new_pane: crate::workspace::NewPane,
         plugin_id: String,
         pane_manifest: PluginManifestPane,
+        given_env: Vec<(String, String)>,
     ) -> String {
         let entrypoint = pane_manifest.id.clone();
-        let mut terminal = new_pane.terminal;
+        let mut terminal = new_pane.terminal.with_launch_env(given_env);
         terminal.set_manual_label(pane_manifest.title.clone());
         let terminal_id = terminal.id.clone();
         self.terminal_runtimes

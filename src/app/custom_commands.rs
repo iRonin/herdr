@@ -391,7 +391,7 @@ impl App {
                 &self.terminal_runtimes,
             )
         });
-        let new_pane = ws.split_focused_command(
+        let mut new_pane = ws.split_focused_command(
             Direction::Horizontal,
             rows,
             cols,
@@ -402,6 +402,8 @@ impl App {
             self.state.host_terminal_theme,
             self.state.host_terminal_appearance,
         )?;
+        // The env of this command is herdr's own, not a launch env anyone gave a pane: nothing of it is remembered.
+        new_pane.terminal.launch_env.clear();
         let new_pane_id = new_pane.pane_id;
         self.terminal_runtimes
             .insert(new_pane.terminal.id.clone(), new_pane.runtime);
@@ -490,11 +492,14 @@ impl App {
                 self.state.host_terminal_appearance,
                 true,
             );
-            let (tab_idx, new_pane) = match result {
+            let (tab_idx, mut new_pane) = match result {
                 Some(Ok(result)) => result,
                 Some(Err(err)) => return Err(err),
                 None => return Err(std::io::Error::other("focused pane disappeared")),
             };
+            // The env of an overlay command is herdr's own (the scrollback editor) or the plugin's, so none of it is remembered
+            // here; a plugin pane remembers the env its caller gave, which `finish_plugin_pane_open` sets.
+            new_pane.terminal.launch_env.clear();
             ws.tabs
                 .get_mut(tab_idx)
                 .ok_or_else(|| std::io::Error::other("plugin overlay tab disappeared"))?

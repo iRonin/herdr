@@ -671,7 +671,11 @@ impl App {
                         pane: pane_id,
                     })
             });
-        let Some(launch_env) = self.pane_launch_env(ws_idx, pane_id, Vec::new()) else {
+        // The pairs the pane remembers that `[session] restore_pane_launch_env` lists, as for a restored pane's shell: none with the
+        // default setting, which is what upstream gives this shell.
+        let Some(launch_env) =
+            self.pane_launch_env(ws_idx, pane_id, self.restored_launch_env(&terminal_id))
+        else {
             return false;
         };
         let runtime = match crate::terminal::TerminalRuntime::spawn(
