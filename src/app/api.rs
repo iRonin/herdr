@@ -1617,6 +1617,9 @@ pub(super) mod test_support {
 
     /// What a save of the app's layout would write as launch env, one map per pane that has any, with the setting `listed`: the
     /// pairs of every pane after the filter of `[session] restore_pane_launch_env`, as the real save applies it.
+    // Every caller is a unix-only test. Without this guard the function has no caller in a Windows test build, and Windows
+    // clippy (`-D warnings`) fails on dead code.
+    #[cfg(unix)]
     pub(crate) fn saved_launch_env(
         app: &mut crate::app::App,
         listed: &[&str],

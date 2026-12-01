@@ -219,8 +219,9 @@ fn plain_create_mode(dir: &Path) -> u32 {
 }
 
 /// A saved session that holds launch-env pairs may hold a value that is a secret, so the file is readable by its owner only,
-/// whatever it was before: `session.json` is otherwise created like any file, and a file that already exists keeps its mode
-/// when it is written again. Both the full save and the layout-only checkpoint write it.
+/// whatever was there before: `session.json` is otherwise created like any file, and it is written through a temporary file
+/// beside it, which is renamed over it. A leftover temporary file keeps the mode it has when it is opened again, so the save
+/// removes it first. Both the full save and the layout-only checkpoint write it.
 #[test]
 fn a_save_that_writes_launch_env_pairs_makes_session_json_readable_by_its_owner_only() {
     use std::os::unix::fs::PermissionsExt;
