@@ -809,7 +809,7 @@ fn config_check_accepts_restore_pane_launch_env_and_reports_a_bad_value_for_that
         ),
         (
             "[\"A=B\"]",
-            "session.restore_pane_launch_env holds \"A=B\", which is not a variable name",
+            "session.restore_pane_launch_env holds an entry that starts with \"A=\" (what follows the '=' is not shown), which is not a variable name",
         ),
     ] {
         let (code, stdout) = check(&format!(

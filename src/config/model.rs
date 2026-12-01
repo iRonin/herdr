@@ -2067,7 +2067,7 @@ stop_timeout_ms = 5000
             ),
             (
                 "[\"ZDOTDIR\", \"A=B\"]",
-                "session.restore_pane_launch_env holds \"A=B\", which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty",
+                "session.restore_pane_launch_env holds an entry that starts with \"A=\" (what follows the '=' is not shown), which is not a variable name (a name is not empty and holds no '=' and no NUL byte); keeping it empty",
             ),
             (
                 "[\"ZDOTDIR\", \"A\\u0000B\"]",

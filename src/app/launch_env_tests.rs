@@ -59,6 +59,8 @@ fn with_saving_app(
     let guard = crate::config::test_config_env_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous_config_home = std::env::var_os("XDG_CONFIG_HOME");
+    let previous_session = std::env::var_os(crate::session::SESSION_ENV_VAR);
     let config_home = scratch_dir("save");
     std::env::set_var("XDG_CONFIG_HOME", &config_home);
     std::env::remove_var(crate::session::SESSION_ENV_VAR);
@@ -79,11 +81,20 @@ fn with_saving_app(
         app.state.terminals.get_mut(terminal_id).unwrap().launch_env = pairs(env);
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&mut app)));
-    std::env::remove_var("XDG_CONFIG_HOME");
+    restore_var("XDG_CONFIG_HOME", previous_config_home);
+    restore_var(crate::session::SESSION_ENV_VAR, previous_session);
     let _ = std::fs::remove_dir_all(&config_home);
     drop(guard);
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
+    }
+}
+
+/// Puts an environment variable back the way it was before a test changed it.
+fn restore_var(name: &str, previous: Option<std::ffi::OsString>) {
+    match previous {
+        Some(value) => std::env::set_var(name, value),
+        None => std::env::remove_var(name),
     }
 }
 
@@ -184,6 +195,74 @@ fn the_next_save_follows_a_change_of_the_setting() {
             assert!(!session_text().contains("launch_env"));
         },
     );
+}
+
+/// The permission bits of the saved session file.
+fn session_mode() -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(crate::session::data_dir().join("session.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// The permission bits a plain `File::create` gives a new file in `dir`: what upstream's save gives `session.json`, whatever the
+/// umask is.
+fn plain_create_mode(dir: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = dir.join("mode-probe");
+    std::fs::File::create(&probe).unwrap();
+    let mode = std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777;
+    std::fs::remove_file(&probe).unwrap();
+    mode
+}
+
+/// A saved session that holds launch-env pairs may hold a value that is a secret, so the file is readable by its owner only,
+/// whatever it was before: `session.json` is otherwise created like any file, and a file that already exists keeps its mode
+/// when it is written again. Both the full save and the layout-only checkpoint write it.
+#[test]
+fn a_save_that_writes_launch_env_pairs_makes_session_json_readable_by_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    with_saving_app(&[("ZDOTDIR", "/minimal/zsh")], &[], &["ZDOTDIR"], |app| {
+        let dir = crate::session::data_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let open_the_files = || {
+            // The session file of an earlier save and the temporary file of a save that never finished, both open to others.
+            for name in ["session.json", "session.json.tmp"] {
+                let path = dir.join(name);
+                std::fs::write(&path, "{}").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        };
+
+        open_the_files();
+        app.save_session_now();
+        assert!(session_text().contains("ZDOTDIR"), "{}", session_text());
+        assert_eq!(session_mode(), 0o600, "after the full save");
+
+        open_the_files();
+        app.checkpoint_session_layout_before_pane_exit();
+        assert!(session_text().contains("ZDOTDIR"), "{}", session_text());
+        assert_eq!(session_mode(), 0o600, "after the checkpoint");
+    });
+}
+
+/// The upstream row: a save that writes no pair, with the default setting or with a setting no pane has a variable for, leaves
+/// the mode of the file to the system, as upstream's save does.
+#[test]
+fn a_save_that_writes_no_launch_env_leaves_the_mode_of_session_json_as_upstream_makes_it() {
+    for setting in [&[][..], &["ZDOTDIR"][..]] {
+        with_saving_app(&[("LANG", "C")], &[], setting, |app| {
+            app.save_session_now();
+            assert!(!session_text().contains("launch_env"), "{}", session_text());
+            assert_eq!(
+                session_mode(),
+                plain_create_mode(&crate::session::data_dir()),
+                "setting {setting:?}"
+            );
+        });
+    }
 }
 
 /// A shell that writes two variables it was started with into `env-seen` of its working directory and then waits for input.

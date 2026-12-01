@@ -1610,6 +1610,33 @@ pub(super) mod test_support {
             runtime.shutdown();
         }
     }
+
+    /// What a save of the app's layout would write as launch env, one map per pane that has any, with the setting `listed`: the
+    /// pairs of every pane after the filter of `[session] restore_pane_launch_env`, as the real save applies it.
+    pub(crate) fn saved_launch_env(
+        app: &mut crate::app::App,
+        listed: &[&str],
+    ) -> Vec<std::collections::BTreeMap<String, String>> {
+        app.state.restore_pane_launch_env = listed.iter().map(|name| name.to_string()).collect();
+        let mut snapshot = crate::persist::capture(
+            &app.state.workspaces,
+            &app.state.terminals,
+            &app.terminal_runtimes,
+            app.state.active,
+            app.state.selected,
+        );
+        app.annotate_launch_env(&mut snapshot);
+        let mut saved: Vec<_> = snapshot
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.tabs)
+            .flat_map(|tab| tab.panes.values())
+            .map(|pane| pane.launch_env.clone())
+            .filter(|env| !env.is_empty())
+            .collect();
+        saved.sort();
+        saved
+    }
 }
 
 #[cfg(test)]

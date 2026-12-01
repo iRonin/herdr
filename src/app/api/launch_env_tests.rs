@@ -211,3 +211,83 @@ async fn a_pane_created_without_env_remembers_nothing() {
     }
     shutdown_test_runtimes(&mut app);
 }
+
+/// A pane whose launch command ended is given a new shell (`respawn_shell_for_launch_pane`). Its terminal keeps the pairs it
+/// remembers, so the shell is started with those the setting lists, like the shell of a restored pane.
+#[cfg(unix)]
+mod respawned_shell {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// A shell that writes two variables it was started with into `env-seen` of its working directory and then waits for input.
+    fn recording_shell(dir: &Path) -> String {
+        let shell = dir.join("recording-shell");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\necho \"a=[$RESTORE_TEST_A] b=[$RESTORE_TEST_B]\" > env-seen.tmp && mv env-seen.tmp env-seen\nexec cat > /dev/null\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        shell.display().to_string()
+    }
+
+    /// What the respawned shell of a pane that remembers `remembered` sees, with the setting listing `setting`.
+    async fn respawned_with(remembered: &[(&str, &str)], setting: &[&str]) -> String {
+        let dir = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!(
+                "herdr-respawn-env-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = app_with_workspace();
+        app.state.default_shell = recording_shell(&dir);
+        app.state.restore_pane_launch_env = setting.iter().map(|name| name.to_string()).collect();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .cloned()
+            .unwrap();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.cwd = dir.clone();
+        terminal.launch_env = pairs(remembered);
+
+        assert!(app.respawn_shell_for_launch_pane(pane_id, false));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let seen = loop {
+            if let Ok(text) = std::fs::read_to_string(dir.join("env-seen")) {
+                break text.trim().to_string();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the respawned shell never recorded its environment"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        shutdown_test_runtimes(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+        seen
+    }
+
+    #[tokio::test]
+    async fn a_respawned_shell_is_started_with_the_remembered_pairs_the_setting_lists_launch_env() {
+        let remembered = [("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")];
+        assert_eq!(
+            respawned_with(&remembered, &["RESTORE_TEST_A"]).await,
+            "a=[/a] b=[]"
+        );
+    }
+
+    /// The upstream row: with the default setting the respawned shell has none of the pairs, whatever its terminal remembers.
+    #[tokio::test]
+    async fn with_the_default_setting_a_respawned_shell_starts_without_the_pairs_launch_env() {
+        let remembered = [("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")];
+        assert_eq!(respawned_with(&remembered, &[]).await, "a=[] b=[]");
+    }
+}

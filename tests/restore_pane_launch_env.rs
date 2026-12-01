@@ -25,6 +25,7 @@ static QUESTIONS: AtomicUsize = AtomicUsize::new(0);
 const LISTED: &str = "HERDR_RESTORE_MARK";
 const SECRET: &str = "HERDR_SECRET_MARK";
 const SECRET_VALUE: &str = "s3cr3t-value-must-not-reach-the-file";
+const INHERITED_VALUE: &str = "inherited-value-must-not-reach-the-file";
 
 struct World {
     base: PathBuf,
@@ -97,9 +98,14 @@ impl World {
     }
 
     fn start(&self) -> Server {
+        self.start_inheriting(&[])
+    }
+
+    /// Starts the server with `inherited` set in its own environment, which every pane's shell then inherits.
+    fn start_inheriting(&self, inherited: &[(&str, &str)]) -> Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
         support::sanitize_herdr_env_command(&mut command);
-        let child = command
+        command
             .arg("server")
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env("XDG_RUNTIME_DIR", &self.runtime_dir)
@@ -110,7 +116,9 @@ impl World {
             .env_remove("HERDR_SESSION")
             .env_remove("HERDR_ENV")
             .env_remove(LISTED)
-            .env_remove(SECRET)
+            .env_remove(SECRET);
+        command.envs(inherited.iter().copied());
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -507,6 +515,43 @@ fn a_live_handoff_keeps_the_listed_variable_for_the_next_restart() {
     assert_eq!(
         world.env_seen_by("p2"),
         "ANSWER mark=[x] secret=[]",
+        "{}",
+        world.diagnostics()
+    );
+    server.stop(&world);
+}
+
+/// A variable the server inherited from the environment it was started in reaches the shell of every pane, but the caller did not
+/// give it to the pane, so it is no launch env: with the setting listing its name, a save still writes nothing and a restart
+/// gives nothing back. The shell of the new tab shows the variable, so the test could see it if it were written.
+#[test]
+fn a_listed_variable_the_server_inherited_is_never_written() {
+    let world = World::new(Some(&listing_the_mark()));
+    let server = world.start_inheriting(&[(LISTED, INHERITED_VALUE)]);
+    let created = world.api(
+        "tab.create",
+        serde_json::json!({"cwd": world.base.join("p2"), "focus": false}),
+    );
+    assert!(created.get("error").is_none(), "{created}");
+    assert_eq!(
+        world.env_seen_by("p2"),
+        format!("ANSWER mark=[{INHERITED_VALUE}] secret=[]"),
+        "the shell did not inherit the variable\n{}",
+        world.diagnostics()
+    );
+    server.stop(&world);
+
+    let saved = world.saved_text();
+    assert!(!saved.contains("launch_env"), "{saved}");
+    assert!(
+        !saved.contains(INHERITED_VALUE),
+        "an inherited value reached the file: {saved}"
+    );
+
+    let server = world.start();
+    assert_eq!(
+        world.env_seen_by("p2"),
+        "ANSWER mark=[] secret=[]",
         "{}",
         world.diagnostics()
     );

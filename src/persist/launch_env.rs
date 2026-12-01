@@ -276,4 +276,17 @@ mod tests {
             pairs(&[("B", "ok")])
         );
     }
+
+    /// A line like `"API_KEY=sk-..."` pasted into the list is a variable assigned, and the part after the `=` can be a secret.
+    /// The report that `herdr config check` and a reload print names the part before the `=` and never repeats the rest.
+    #[test]
+    fn an_entry_with_an_equals_sign_is_reported_by_the_part_before_it_only() {
+        let value = toml::Value::Array(vec![toml::Value::String("API_KEY=sk-live-1234".into())]);
+        let setting = RestorePaneLaunchEnv::from_value(&value);
+        assert!(setting.names().is_empty());
+        let problem = setting.problem().expect("the entry is not a name");
+        assert!(problem.contains("API_KEY="), "{problem}");
+        assert!(!problem.contains("sk-live-1234"), "{problem}");
+        assert!(problem.contains("keeping it empty"), "{problem}");
+    }
 }
