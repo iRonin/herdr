@@ -403,6 +403,7 @@ mod tests {
             agent_resume: None,
             launch_argv: None,
             agent_ended: spec.1,
+            launch_env: Default::default(),
         }
     }
 

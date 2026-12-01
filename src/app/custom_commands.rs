@@ -391,7 +391,7 @@ impl App {
                 &self.terminal_runtimes,
             )
         });
-        let new_pane = ws.split_focused_command(
+        let mut new_pane = ws.split_focused_command(
             Direction::Horizontal,
             rows,
             cols,
@@ -402,6 +402,8 @@ impl App {
             self.state.host_terminal_theme,
             self.state.host_terminal_appearance,
         )?;
+        // The env of this command is herdr's own, not a launch env anyone gave a pane: nothing of it is remembered.
+        new_pane.terminal.launch_env.clear();
         let new_pane_id = new_pane.pane_id;
         self.terminal_runtimes
             .insert(new_pane.terminal.id.clone(), new_pane.runtime);
@@ -490,11 +492,14 @@ impl App {
                 self.state.host_terminal_appearance,
                 true,
             );
-            let (tab_idx, new_pane) = match result {
+            let (tab_idx, mut new_pane) = match result {
                 Some(Ok(result)) => result,
                 Some(Err(err)) => return Err(err),
                 None => return Err(std::io::Error::other("focused pane disappeared")),
             };
+            // The env of an overlay command is herdr's own (the scrollback editor) or the plugin's, so none of it is remembered
+            // here; a plugin pane remembers the env its caller gave, which `finish_plugin_pane_open` sets.
+            new_pane.terminal.launch_env.clear();
             ws.tabs
                 .get_mut(tab_idx)
                 .ok_or_else(|| std::io::Error::other("plugin overlay tab disappeared"))?
@@ -764,6 +769,86 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "invoked");
         let _ = std::fs::remove_file(path);
+    }
+
+    /// An app with one workspace, the way a custom command finds it.
+    #[cfg(unix)]
+    fn app_with_a_workspace() -> crate::app::App {
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("custom")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = crate::app::Mode::Terminal;
+        app
+    }
+
+    /// The variables herdr gives every command it runs for the user (`custom_command_env`).
+    #[cfg(unix)]
+    const HERDR_COMMAND_VARIABLES: [&str; 6] = [
+        crate::api::SOCKET_PATH_ENV_VAR,
+        "HERDR_BIN_PATH",
+        "HERDR_ACTIVE_WORKSPACE_ID",
+        "HERDR_ACTIVE_TAB_ID",
+        "HERDR_ACTIVE_PANE_ID",
+        "HERDR_ACTIVE_PANE_CWD",
+    ];
+
+    /// The pane a custom command opens runs a command herdr started with herdr's own variables, not a shell anyone asked for with
+    /// `--env`, so it remembers no launch env: with every one of those variables listed, a save still writes none of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_custom_command_pane_remembers_no_launch_env() {
+        let mut app = app_with_a_workspace();
+        app.spawn_pane_command("exit 0", Vec::new()).unwrap();
+        assert_eq!(
+            app.state.terminals.len(),
+            2,
+            "the command did not open a pane"
+        );
+
+        assert!(app
+            .state
+            .terminals
+            .values()
+            .all(|terminal| terminal.launch_env.is_empty()));
+        assert!(crate::app::api::test_support::saved_launch_env(
+            &mut app,
+            &HERDR_COMMAND_VARIABLES
+        )
+        .is_empty());
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    /// The overlay pane herdr opens for itself (the scrollback editor goes through the same call) remembers no launch env either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_overlay_pane_herdr_opens_for_itself_remembers_no_launch_env() {
+        let mut app = app_with_a_workspace();
+        let mut env = app.custom_command_env().0;
+        env.push(("A".to_string(), "1".to_string()));
+        let argv = vec!["sh".to_string(), "-c".to_string(), "exit 0".to_string()];
+        let (_, new_pane) = app
+            .spawn_overlay_argv_command(&argv, None, env, Vec::new())
+            .unwrap();
+        assert!(
+            new_pane.terminal.launch_env.is_empty(),
+            "{:?}",
+            new_pane.terminal.launch_env
+        );
+        let terminal_id = new_pane.terminal.id.clone();
+        app.terminal_runtimes
+            .insert(terminal_id.clone(), new_pane.runtime);
+        app.state.terminals.insert(terminal_id, new_pane.terminal);
+
+        let mut listed = HERDR_COMMAND_VARIABLES.to_vec();
+        listed.push("A");
+        assert!(crate::app::api::test_support::saved_launch_env(&mut app, &listed).is_empty());
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
     }
 
     #[test]

@@ -116,6 +116,12 @@ pub struct PaneSnapshot {
     /// otherwise, and it takes no part in the layout fingerprint (an older build that ignores it computes the same one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_ended: bool,
+    /// The launch env (`--env NAME=value`) the pane's process was started with, limited to the names
+    /// `[session] restore_pane_launch_env` lists. Only a save that runs with that setting naming a variable of the pane writes it,
+    /// so it is never in the file otherwise; it takes no part in the layout fingerprint (an older build that ignores it computes
+    /// the same one). A map, so the file is deterministic.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub launch_env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,6 +400,7 @@ fn capture_tab(
                 agent_resume,
                 launch_argv,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
     }
@@ -441,7 +448,7 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
-    strip_agent_ended_marks(&mut value);
+    strip_unfingerprinted_pane_fields(&mut value);
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
@@ -450,10 +457,10 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
-/// Removes every pane's `agent_ended` mark from a serialized snapshot. The mark takes no part in the layout fingerprint: a build
-/// that does not know it ignores it and computes the fingerprint of the file without it, so a fingerprint that included it
-/// would make that build discard the history file the first time it starts after a rollback.
-fn strip_agent_ended_marks(snapshot: &mut serde_json::Value) {
+/// Removes from a serialized snapshot every pane field that takes no part in the layout fingerprint: the `agent_ended` mark and
+/// the saved `launch_env`. A build that does not know a field ignores it and computes the fingerprint of the file without it, so
+/// a fingerprint that included one would make that build discard the history file the first time it starts after a rollback.
+fn strip_unfingerprinted_pane_fields(snapshot: &mut serde_json::Value) {
     let Some(workspaces) = snapshot
         .get_mut("workspaces")
         .and_then(serde_json::Value::as_array_mut)
@@ -477,6 +484,7 @@ fn strip_agent_ended_marks(snapshot: &mut serde_json::Value) {
             for pane in panes.values_mut() {
                 if let Some(pane) = pane.as_object_mut() {
                     pane.remove("agent_ended");
+                    pane.remove("launch_env");
                 }
             }
         }
@@ -782,6 +790,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: true,
+                launch_env: Default::default(),
             },
         );
         assert_ne!(
@@ -795,6 +804,118 @@ mod tests {
     #[test]
     fn the_snapshot_version_is_still_three() {
         assert_eq!(SNAPSHOT_VERSION, 3);
+    }
+
+    fn give_every_pane_launch_env(snapshot: &mut SessionSnapshot) {
+        for workspace in &mut snapshot.workspaces {
+            for tab in &mut workspace.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.launch_env
+                        .insert("ZDOTDIR".to_string(), "/minimal/zsh".to_string());
+                }
+            }
+        }
+    }
+
+    /// A save made without the setting must be byte for byte what it was before the field existed: the key is never in the file
+    /// unless a pane carries a pair.
+    #[test]
+    fn a_snapshot_without_launch_env_serializes_without_the_key() {
+        for fixture in ["current-herdr", "current-herdr-dev", "legacy-pre-tabs-v2"] {
+            let snapshot = parse_snapshot(session_fixture(fixture)).unwrap();
+            assert!(
+                !serde_json::to_string(&snapshot)
+                    .unwrap()
+                    .contains("launch_env"),
+                "{fixture}"
+            );
+        }
+        let mut state = state_with_workspaces(&["plain"]);
+        state.workspaces[0].test_split(Direction::Horizontal);
+        state.ensure_test_terminals();
+        assert!(!serde_json::to_string(&capture_from_state(&state))
+            .unwrap()
+            .contains("launch_env"));
+
+        let mut with_env = parse_snapshot(session_fixture("current-herdr")).unwrap();
+        give_every_pane_launch_env(&mut with_env);
+        let text = serde_json::to_string(&with_env).unwrap();
+        assert!(
+            text.contains(r#""launch_env":{"ZDOTDIR":"/minimal/zsh"}"#),
+            "a pair must be written when a pane carries it: {text}"
+        );
+    }
+
+    /// An older build that re-reads a file with the field, and this build reading a file from a newer one, must not refuse it,
+    /// and a file written before the field existed reads with no pairs.
+    #[test]
+    fn a_pane_snapshot_reads_launch_env_and_a_file_without_it() {
+        let with: PaneSnapshot = serde_json::from_str(
+            r#"{"cwd":"/a","launch_env":{"ZDOTDIR":"/z","LANG":"C"},"a_future_field":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            with.launch_env,
+            std::collections::BTreeMap::from([
+                ("LANG".to_string(), "C".to_string()),
+                ("ZDOTDIR".to_string(), "/z".to_string()),
+            ])
+        );
+        let without: PaneSnapshot = serde_json::from_str(r#"{"cwd":"/a"}"#).unwrap();
+        assert!(without.launch_env.is_empty());
+
+        // A reader that does not know the field (a copy of the struct as it was before) takes the file whole.
+        #[derive(serde::Deserialize)]
+        struct PaneWithoutTheField {
+            cwd: PathBuf,
+            #[serde(default)]
+            agent_ended: bool,
+        }
+        let old: PaneWithoutTheField =
+            serde_json::from_str(r#"{"cwd":"/a","agent_ended":true,"launch_env":{"A":"1"}}"#)
+                .unwrap();
+        assert_eq!(old.cwd, PathBuf::from("/a"));
+        assert!(old.agent_ended);
+    }
+
+    /// An older build ignores the pairs and computes the fingerprint of the file without them. If the fingerprint included them,
+    /// the first start after a rollback would find a history file whose fingerprint differs and show every pane with an empty
+    /// screen.
+    #[test]
+    fn the_layout_fingerprint_ignores_launch_env_but_not_the_layout() {
+        let mut snapshot = parse_snapshot(session_fixture("current-herdr")).unwrap();
+        let plain = layout_fingerprint(&snapshot).unwrap();
+
+        give_every_pane_launch_env(&mut snapshot);
+        assert_eq!(
+            layout_fingerprint(&snapshot).as_deref(),
+            Some(plain.as_str()),
+            "the pairs changed the fingerprint"
+        );
+
+        let tab = &mut snapshot.workspaces[0].tabs[0];
+        let next_id = tab.panes.keys().max().unwrap() + 1;
+        let mut extra = tab.panes.values().next().unwrap().cwd.clone();
+        extra.push("extra");
+        tab.panes.insert(
+            next_id,
+            PaneSnapshot {
+                cwd: extra,
+                label: None,
+                agent_name: None,
+                managed_agent_kind: None,
+                agent_session: None,
+                agent_resume: None,
+                launch_argv: None,
+                agent_ended: false,
+                launch_env: Default::default(),
+            },
+        );
+        assert_ne!(
+            layout_fingerprint(&snapshot).as_deref(),
+            Some(plain.as_str()),
+            "a fingerprint that ignores a new pane would match every history"
+        );
     }
 
     /// A terminal of the test state whose shell is a leftover of `leftover`.
@@ -1028,6 +1149,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
         panes.insert(
@@ -1041,6 +1163,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
 
@@ -1728,6 +1851,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
         panes.insert(
@@ -1743,6 +1867,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 agent_ended: false,
+                launch_env: Default::default(),
             },
         );
 

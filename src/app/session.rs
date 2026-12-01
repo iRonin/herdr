@@ -50,6 +50,7 @@ impl App {
                 self.state.selected,
             );
             self.annotate_ended_agent_panes(&mut snapshot);
+            self.annotate_launch_env(&mut snapshot);
             let history = self.persist_pane_history.then(|| {
                 crate::persist::capture_history(
                     &snapshot,
@@ -89,6 +90,18 @@ impl App {
             &self.state.workspaces,
             &self.state.terminals,
             shell_idle,
+        );
+    }
+
+    /// Writes the launch env that `[session] restore_pane_launch_env` lists into a captured snapshot. Every snapshot that leaves
+    /// the process (a save, a checkpoint, a live handoff) goes through here, so a variable the setting does not list is never
+    /// written, and with the default (an empty list) nothing is.
+    pub(crate) fn annotate_launch_env(&self, snapshot: &mut crate::persist::SessionSnapshot) {
+        crate::persist::annotate_launch_env(
+            snapshot,
+            &self.state.workspaces,
+            &self.state.terminals,
+            &self.state.restore_pane_launch_env,
         );
     }
 
@@ -181,6 +194,7 @@ impl App {
             self.state.selected,
         );
         self.annotate_ended_agent_panes(&mut snapshot);
+        self.annotate_launch_env(&mut snapshot);
         // A save thread that has not finished is busy even before it takes the writer: its layout was captured earlier and
         // it will write it over anything written now.
         let background_save_running = self

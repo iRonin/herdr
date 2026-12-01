@@ -179,6 +179,11 @@ impl PaneLaunchEnv {
         self.identity = PaneLaunchIdentity::OmitPane;
         self
     }
+
+    /// The pairs the pane was created with (`--env NAME=value`), without the managed `HERDR_*` identity.
+    pub(crate) fn extra_pairs(&self) -> &[(String, String)] {
+        &self.extra
+    }
 }
 
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {

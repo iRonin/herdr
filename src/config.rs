@@ -135,6 +135,12 @@ impl Config {
                     .problem()
                     .map(str::to_string),
             )
+            .chain(
+                self.session
+                    .restore_pane_launch_env
+                    .problem()
+                    .map(str::to_string),
+            )
             .collect()
     }
 

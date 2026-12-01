@@ -247,10 +247,9 @@ impl App {
             );
             return false;
         };
-        let Some(launch_env) = self
-            .find_pane(pane_id)
-            .and_then(|(ws_idx, _)| self.pane_launch_env(ws_idx, pane_id, Vec::new()))
-        else {
+        let Some(launch_env) = self.find_pane(pane_id).and_then(|(ws_idx, _)| {
+            self.pane_launch_env(ws_idx, pane_id, self.restored_launch_env(&terminal_id))
+        }) else {
             return false;
         };
 

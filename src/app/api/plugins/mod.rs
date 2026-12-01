@@ -2029,6 +2029,135 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Opens a plugin pane in `placement` with the env `{A=1, HERDR_PLUGIN_ID=spoofed}` and returns what its terminal remembers as
+    /// launch env, and what a save writes with the setting listing the variables herdr adds to a plugin pane beside `A`.
+    #[cfg(unix)]
+    async fn plugin_pane_launch_env_kept(
+        placement: PluginPanePlacement,
+    ) -> (
+        Vec<(String, String)>,
+        Vec<std::collections::BTreeMap<String, String>>,
+    ) {
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("plugin-launch-env")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = crate::app::Mode::Terminal;
+        let root = unique_temp_path("plugin-pane-launch-env");
+        write_manifest_content(
+            &root,
+            r#"
+id = "example.launch-env"
+name = "Launch Env"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "board"
+title = "Plugin Board"
+command = ["sh", "-c", "exit 0"]
+"#,
+        );
+        link_manifest(&mut app, &root);
+
+        let open = app.handle_api_request(Request {
+            id: "pane-open".into(),
+            method: Method::PluginPaneOpen(PluginPaneOpenParams {
+                plugin_id: "example.launch-env".into(),
+                entrypoint: "board".into(),
+                placement: Some(placement),
+                width: None,
+                height: None,
+                workspace_id: None,
+                target_pane_id: None,
+                direction: None,
+                cwd: None,
+                focus: true,
+                env: std::collections::HashMap::from([
+                    ("A".to_string(), "1".to_string()),
+                    ("HERDR_PLUGIN_ID".to_string(), "spoofed-plugin".to_string()),
+                ]),
+            }),
+        });
+        let ResponseResult::PluginPaneOpened { plugin_pane } = response_result(&open) else {
+            panic!("expected plugin pane opened response: {open}");
+        };
+        let (ws_idx, pane_id) = app
+            .parse_pane_id(&plugin_pane.pane.pane_id)
+            .expect("opened pane id should parse");
+        let terminal_id = app.state.workspaces[ws_idx]
+            .terminal_id(pane_id)
+            .cloned()
+            .expect("the plugin pane has a terminal");
+        let remembered = app.state.terminals[&terminal_id].launch_env.clone();
+        let saved = crate::app::api::test_support::saved_launch_env(
+            &mut app,
+            &[
+                crate::api::SOCKET_PATH_ENV_VAR,
+                "PWD",
+                "HERDR_ENV",
+                "HERDR_BIN_PATH",
+                "HERDR_PLUGIN_ID",
+                "HERDR_PLUGIN_ROOT",
+                "HERDR_PLUGIN_CONTEXT_JSON",
+                "A",
+            ],
+        );
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(root);
+        (remembered, saved)
+    }
+
+    /// A plugin pane remembers only the env its caller gave (`env` of `plugin.pane.open`), never the variables herdr adds to it
+    /// (the socket path, `PWD`, the plugin's own paths and identity), so a listed herdr variable is never written to a session
+    /// file. The docs promise that only what was set with `--env` is saved.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_overlay_plugin_pane_remembers_only_the_launch_env_its_caller_gave() {
+        let (remembered, saved) = plugin_pane_launch_env_kept(PluginPanePlacement::Overlay).await;
+        assert_eq!(remembered, vec![("A".to_string(), "1".to_string())]);
+        assert_eq!(
+            saved,
+            vec![std::collections::BTreeMap::from([(
+                "A".to_string(),
+                "1".to_string()
+            )])]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_split_plugin_pane_remembers_only_the_launch_env_its_caller_gave() {
+        let (remembered, saved) = plugin_pane_launch_env_kept(PluginPanePlacement::Split).await;
+        assert_eq!(remembered, vec![("A".to_string(), "1".to_string())]);
+        assert_eq!(
+            saved,
+            vec![std::collections::BTreeMap::from([(
+                "A".to_string(),
+                "1".to_string()
+            )])]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tab_plugin_pane_remembers_only_the_launch_env_its_caller_gave() {
+        let (remembered, saved) = plugin_pane_launch_env_kept(PluginPanePlacement::Tab).await;
+        assert_eq!(remembered, vec![("A".to_string(), "1".to_string())]);
+        assert_eq!(
+            saved,
+            vec![std::collections::BTreeMap::from([(
+                "A".to_string(),
+                "1".to_string()
+            )])]
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn plugin_pane_open_injects_plugin_paths_and_protects_overrides() {

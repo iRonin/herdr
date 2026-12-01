@@ -344,6 +344,12 @@ pub struct TerminalState {
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
     pub launch_argv: Option<Vec<String>>,
+    /// The launch env (`--env NAME=value`) the pane's process was started with, as the creation call gave it. A save writes the
+    /// pairs `[session] restore_pane_launch_env` lists (the managed `HERDR_*` identity is never part of it), and a restore that
+    /// reads them back records them here again, so the next save writes them again. Only what a caller gave is recorded: a plugin
+    /// pane records the `env` of its `plugin.pane.open`, and a pane herdr opens for a custom command or the scrollback editor
+    /// records none, so the variables herdr adds to such a command are never saved.
+    pub launch_env: Vec<(String, String)>,
     pub respawn_shell_on_exit: bool,
     /// A restart resume typed `<agent> && exit` (or the shell's equivalent) into this pane's shell, so the shell ends with the
     /// agent when the agent ends normally. Never saved. It describes the command line the shell was typed, and it stays set
@@ -400,6 +406,7 @@ impl TerminalState {
             last_agent_completion_seq: None,
             revision: 0,
             launch_argv: None,
+            launch_env: Vec::new(),
             respawn_shell_on_exit: false,
             closes_when_resumed_agent_exits: false,
             shell_leftover: ShellLeftover::None,
@@ -645,6 +652,11 @@ impl TerminalState {
 
     pub fn with_launch_argv(mut self, argv: Vec<String>) -> Self {
         self.launch_argv = Some(argv);
+        self
+    }
+
+    pub fn with_launch_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.launch_env = env;
         self
     }
 

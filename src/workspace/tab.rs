@@ -174,7 +174,8 @@ impl Tab {
                 TerminalState::new(terminal_id.clone(), initial_cwd).with_launch_argv(argv.to_vec())
             }
             None => TerminalState::new(terminal_id.clone(), initial_cwd),
-        };
+        }
+        .with_launch_env(launch_env.extra_pairs().to_vec());
         let mut panes = HashMap::new();
         panes.insert(root_id, PaneState::new(terminal_id));
 
@@ -404,7 +405,8 @@ impl Tab {
                 TerminalState::new(terminal_id.clone(), actual_cwd).with_launch_argv(argv)
             }
             None => TerminalState::new(terminal_id.clone(), actual_cwd),
-        };
+        }
+        .with_launch_env(launch_env.extra_pairs().to_vec());
         if focus_new_pane {
             self.layout.focus_pane(new_id);
         }

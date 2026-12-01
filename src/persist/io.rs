@@ -43,17 +43,38 @@ fn resolve_write_target(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 pub(super) fn save_to_path(path: &Path, snapshot: &SessionSnapshot) -> std::io::Result<()> {
-    save_json_to_path(path, snapshot)
+    // A saved launch env can hold a private value, so such a file is written readable by its owner only. Any other save creates the file
+    // exactly as upstream does.
+    save_json_to_path(
+        path,
+        snapshot,
+        super::launch_env::carries_launch_env(snapshot),
+    )
 }
 
-fn save_json_to_path<T: serde::Serialize>(path: &Path, snapshot: &T) -> std::io::Result<()> {
+fn save_json_to_path<T: serde::Serialize>(
+    path: &Path,
+    snapshot: &T,
+    private: bool,
+) -> std::io::Result<()> {
     let target = resolve_write_target(path)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(snapshot)?;
     let tmp_path = target.with_extension("json.tmp");
-    let mut temporary = std::fs::File::create(&tmp_path)?;
+    let mut temporary = if private {
+        // A file made by an earlier save that never finished keeps the mode it was created with, so it is removed first and the
+        // new one is created private, which fails when one is in the way.
+        match std::fs::remove_file(&tmp_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        crate::platform::create_config_temporary(&tmp_path, true)?
+    } else {
+        std::fs::File::create(&tmp_path)?
+    };
     // A rename can survive a hard crash before unflushed file contents reach disk.
     let result = temporary
         .write_all(json.as_bytes())
@@ -71,7 +92,7 @@ pub(super) fn save_history_to_path(
     history: Option<&SessionHistorySnapshot>,
 ) -> std::io::Result<()> {
     match history {
-        Some(history) => save_json_to_path(path, history),
+        Some(history) => save_json_to_path(path, history, false),
         None => clear_path(path),
     }
 }

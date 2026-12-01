@@ -711,6 +711,64 @@ fn config_check_accepts_skip_ended_agent_panes_on_restore_and_reports_a_bad_valu
     cleanup_test_base(&base);
 }
 
+/// `[session] restore_pane_launch_env` is a list of variable names. Any other value must be reported for that key alone: a
+/// parse error would make herdr fall back to the defaults for every setting in the file.
+#[test]
+fn config_check_accepts_restore_pane_launch_env_and_reports_a_bad_value_for_that_key_alone() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let config_dir = config_home.join(app_dir_name());
+    fs::create_dir_all(&config_dir).unwrap();
+    let check = |config: &str| {
+        fs::write(config_dir.join("config.toml"), config).unwrap();
+        let output = run_named_cli(&config_home, &runtime_dir, &["config", "check"]);
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+
+    for good in ["[]", "[\"ZDOTDIR\"]", "[\"ZDOTDIR\", \"LANG\"]"] {
+        let (code, stdout) = check(&format!("[session]\nrestore_pane_launch_env = {good}\n"));
+        assert_eq!(code, Some(0), "restore_pane_launch_env = {good}: {stdout}");
+        assert!(stdout.contains("config: ok"), "{stdout}");
+    }
+
+    for (bad, expected) in [
+        (
+            "\"ZDOTDIR\"",
+            "session.restore_pane_launch_env must be a list of environment variable names (got string)",
+        ),
+        (
+            "[\"ZDOTDIR\", 1]",
+            "session.restore_pane_launch_env must hold only strings (found integer)",
+        ),
+        (
+            "[\"A=B\"]",
+            "session.restore_pane_launch_env holds an entry that starts with \"A=\" (what follows the '=' is not shown), which is not a variable name",
+        ),
+    ] {
+        let (code, stdout) = check(&format!(
+            "[session]\nrestore_pane_launch_env = {bad}\nstartup_per_agent_delay_ms = 5000\n"
+        ));
+        assert_eq!(code, Some(1), "restore_pane_launch_env = {bad}: {stdout}");
+        assert!(stdout.contains(expected), "{bad}: {stdout}");
+        // A known key with a bad value is a diagnostic of its own, not an unknown key and not a failed parse that
+        // resets every other setting.
+        assert!(!stdout.contains("unknown config key"), "{bad}: {stdout}");
+        assert!(!stdout.contains("using defaults"), "{bad}: {stdout}");
+        assert!(!stdout.contains("parse error"), "{bad}: {stdout}");
+        assert_eq!(
+            stdout.lines().count(),
+            2,
+            "one issue and nothing else: {stdout}"
+        );
+    }
+
+    cleanup_test_base(&base);
+}
+
 #[test]
 fn config_check_reports_unknown_theme_names() {
     let base = unique_test_dir();
