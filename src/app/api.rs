@@ -5,6 +5,8 @@ mod agent_view;
 mod agents;
 mod env;
 mod integrations;
+#[cfg(test)]
+mod launch_env_tests;
 mod layouts;
 mod panes;
 pub(crate) mod plugins;

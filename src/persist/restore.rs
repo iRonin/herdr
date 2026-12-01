@@ -3012,4 +3012,459 @@ mod tests {
         // No handoff respawn lifecycle is attached by the native resume path.
         assert!(!terminal.respawn_shell_on_exit);
     }
+
+    /// What `[session] restore_pane_launch_env` does at a restore: the pairs a saved pane holds, limited to the names the setting
+    /// lists, reach the restored pane's process. Real shells would do, but a pane's environment is easiest to read from a
+    /// stand-in for the shell that writes the variables it was started with into its working directory.
+    #[cfg(unix)]
+    mod launch_env {
+        use super::*;
+
+        fn scratch(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "herdr-restore-launch-env-{name}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            // Resolved, so a directory a shell reports equals the one the test names (macOS /var is a link).
+            std::fs::canonicalize(dir).unwrap()
+        }
+
+        /// A stand-in for the shell that records two variables, in `seen` of its working directory, and then waits.
+        fn recording_shell(dir: &std::path::Path) -> String {
+            use std::os::unix::fs::PermissionsExt;
+            let shell = dir.join("recording-shell");
+            std::fs::write(
+                &shell,
+                "#!/bin/sh\necho \"a=[$RESTORE_TEST_A] b=[$RESTORE_TEST_B]\" > seen.tmp && mv seen.tmp seen\nexec sleep 60\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            shell.display().to_string()
+        }
+
+        async fn seen(dir: &std::path::Path) -> String {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if let Ok(text) = std::fs::read_to_string(dir.join("seen")) {
+                    return text.trim().to_string();
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the restored shell never recorded its environment in {}",
+                    dir.display()
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+
+        type SavedPane<'a> = (
+            PathBuf,
+            Vec<(&'a str, &'a str)>,
+            Option<PaneAgentSessionSnapshot>,
+        );
+
+        /// A one-workspace, one-tab session whose panes sit side by side, each with its saved launch env and agent session.
+        fn session(panes: Vec<SavedPane<'_>>) -> SessionSnapshot {
+            let ids: Vec<u32> = (0..panes.len() as u32).collect();
+            let (last, rest) = ids.split_last().expect("a tab has a pane");
+            let identity_cwd = panes[0].0.clone();
+            SessionSnapshot {
+                version: super::super::super::snapshot::SNAPSHOT_VERSION,
+                workspaces: vec![WorkspaceSnapshot {
+                    id: Some("w".into()),
+                    custom_name: None,
+                    identity_cwd,
+                    worktree_space: None,
+                    public_pane_numbers: HashMap::new(),
+                    next_public_pane_number: 0,
+                    public_tab_numbers: Vec::new(),
+                    next_public_tab_number: 0,
+                    tabs: vec![TabSnapshot {
+                        custom_name: None,
+                        layout: rest.iter().rev().fold(
+                            LayoutSnapshot::Pane(*last),
+                            |second, id| LayoutSnapshot::Split {
+                                direction: DirectionSnapshot::Horizontal,
+                                ratio: 0.5,
+                                first: Box::new(LayoutSnapshot::Pane(*id)),
+                                second: Box::new(second),
+                            },
+                        ),
+                        panes: panes
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (cwd, env, agent_session))| {
+                                (
+                                    index as u32,
+                                    super::super::super::snapshot::PaneSnapshot {
+                                        cwd,
+                                        label: None,
+                                        agent_name: None,
+                                        managed_agent_kind: None,
+                                        agent_session,
+                                        agent_resume: None,
+                                        launch_argv: None,
+                                        agent_ended: false,
+                                        launch_env: env
+                                            .into_iter()
+                                            .map(|(name, value)| {
+                                                (name.to_string(), value.to_string())
+                                            })
+                                            .collect(),
+                                    },
+                                )
+                            })
+                            .collect(),
+                        zoomed: false,
+                        focused: Some(0),
+                        root_pane: Some(0),
+                    }],
+                    active_tab: 0,
+                }],
+                active: Some(0),
+                selected: 0,
+                sidebar_width: None,
+                sidebar_section_split: None,
+                collapsed_space_keys: Default::default(),
+            }
+        }
+
+        fn restore_listing(
+            snapshot: &SessionSnapshot,
+            shell: &str,
+            resume_agents: bool,
+            names: &[&str],
+        ) -> (RestoredSession, mpsc::Receiver<AppEvent>) {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            let (events, rx) = mpsc::channel(32);
+            let restored = super::super::restore_with_launch_env(
+                snapshot,
+                None,
+                24,
+                80,
+                0,
+                shell,
+                crate::config::ShellModeConfig::NonLogin,
+                resume_agents,
+                &names,
+                events,
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            );
+            (restored, rx)
+        }
+
+        fn shut_down(runtimes: HashMap<TerminalId, TerminalRuntime>) {
+            for (_, runtime) in runtimes {
+                runtime.shutdown();
+            }
+        }
+
+        fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+            list.iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        }
+
+        /// The listed pairs reach the restored shell, and the pair whose name the setting does not list stays out.
+        #[tokio::test]
+        async fn a_restored_pane_gets_back_the_saved_pairs_the_setting_lists_and_no_others() {
+            let dir = scratch("lists");
+            let shell = recording_shell(&dir);
+            let snapshot = session(vec![(
+                dir.clone(),
+                vec![("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")],
+                None,
+            )]);
+            let ((_workspaces, _terminals, runtimes), _rx) =
+                restore_listing(&snapshot, &shell, false, &["RESTORE_TEST_A"]);
+            assert_eq!(seen(&dir).await, "a=[/a] b=[]");
+            shut_down(runtimes);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The default is upstream's behaviour: a restore with no names, through either door, gives back nothing, whatever the
+        /// saved file holds.
+        #[tokio::test]
+        async fn a_restore_with_no_names_gives_back_no_launch_env() {
+            for through_restore in [true, false] {
+                let dir = scratch("default");
+                let shell = recording_shell(&dir);
+                let snapshot = session(vec![(
+                    dir.clone(),
+                    vec![("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")],
+                    None,
+                )]);
+                let (events, _rx) = mpsc::channel(32);
+                let runtimes = if through_restore {
+                    let (_workspaces, _terminals, runtimes) = restore(
+                        &snapshot,
+                        None,
+                        24,
+                        80,
+                        0,
+                        &shell,
+                        crate::config::ShellModeConfig::NonLogin,
+                        false,
+                        events,
+                        Arc::new(Notify::new()),
+                        Arc::new(RenderSignal::new()),
+                    );
+                    runtimes
+                } else {
+                    let ((_workspaces, terminals, runtimes), _rx) =
+                        restore_listing(&snapshot, &shell, false, &[]);
+                    assert!(terminals
+                        .values()
+                        .all(|terminal| terminal.launch_env.is_empty()));
+                    runtimes
+                };
+                assert_eq!(
+                    seen(&dir).await,
+                    "a=[] b=[]",
+                    "through_restore {through_restore}"
+                );
+                shut_down(runtimes);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+
+        /// A name taken out of the setting between the save and the restore is not applied: the file may hold it, the setting
+        /// decides.
+        #[tokio::test]
+        async fn a_name_taken_out_of_the_setting_after_the_save_is_not_given_back() {
+            let dir = scratch("removed");
+            let shell = recording_shell(&dir);
+            let snapshot = session(vec![(
+                dir.clone(),
+                vec![("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")],
+                None,
+            )]);
+            let ((_workspaces, _terminals, runtimes), _rx) =
+                restore_listing(&snapshot, &shell, false, &["RESTORE_TEST_B"]);
+            assert_eq!(seen(&dir).await, "a=[] b=[b]");
+            shut_down(runtimes);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The restored terminal remembers the pairs it was given, and only those, so the next save writes them again and a
+        /// second restart still has them.
+        #[tokio::test]
+        async fn the_restored_terminal_remembers_the_given_pairs_and_the_next_save_writes_them() {
+            let dir = scratch("remembers");
+            let shell = recording_shell(&dir);
+            let snapshot = session(vec![(
+                dir.clone(),
+                vec![("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")],
+                None,
+            )]);
+            let ((workspaces, terminals, runtimes), _rx) =
+                restore_listing(&snapshot, &shell, false, &["RESTORE_TEST_A"]);
+            shut_down(runtimes);
+            let terminal = terminals.values().next().expect("one restored terminal");
+            assert_eq!(terminal.launch_env, pairs(&[("RESTORE_TEST_A", "/a")]));
+
+            let mut saved = crate::persist::capture(
+                &workspaces,
+                &terminals,
+                &crate::terminal::TerminalRuntimeRegistry::new(),
+                Some(0),
+                0,
+            );
+            crate::persist::annotate_launch_env(
+                &mut saved,
+                &workspaces,
+                &terminals,
+                &["RESTORE_TEST_A".to_string()],
+            );
+            let pane = saved.workspaces[0].tabs[0].panes.values().next().unwrap();
+            assert_eq!(
+                pane.launch_env,
+                std::collections::BTreeMap::from([(
+                    "RESTORE_TEST_A".to_string(),
+                    "/a".to_string()
+                )])
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A pane that resumes an agent starts its shell later, when a client has told the server the terminal size. That start
+        /// is the one a restarted agent pane goes through, so the terminal must hold the pairs for it.
+        #[tokio::test]
+        async fn a_pane_that_waits_to_resume_an_agent_holds_the_pairs_for_its_later_start() {
+            let dir = scratch("deferred");
+            let shell = recording_shell(&dir);
+            let snapshot = session(vec![(
+                dir.clone(),
+                vec![("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")],
+                Some(PaneAgentSessionSnapshot {
+                    source: "herdr:pi".into(),
+                    agent: "pi".into(),
+                    kind: crate::agent_resume::AgentSessionRefKind::Path,
+                    value: test_session_path("pi-session.jsonl"),
+                }),
+            )]);
+            let ((_workspaces, terminals, runtimes), _rx) =
+                restore_listing(&snapshot, &shell, true, &["RESTORE_TEST_A"]);
+            let terminal = terminals.values().next().expect("one restored terminal");
+            assert!(
+                terminal.pending_agent_resume_plan.is_some(),
+                "the pane defers its start"
+            );
+            assert!(runtimes.is_empty(), "nothing is started yet");
+            assert_eq!(terminal.launch_env, pairs(&[("RESTORE_TEST_A", "/a")]));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A pane that cannot start (its directory is gone) is kept as a placeholder, and keeps its pairs, as it keeps its
+        /// launch command: the restart that finds the directory again must still have them.
+        #[tokio::test]
+        async fn a_pane_that_could_not_start_keeps_its_pairs() {
+            let dir = scratch("placeholder");
+            let shell = recording_shell(&dir);
+            let missing = dir.join("no-such-directory");
+            assert!(!missing.exists());
+            let snapshot = session(vec![(
+                missing,
+                vec![("RESTORE_TEST_A", "/a"), ("RESTORE_TEST_B", "b")],
+                None,
+            )]);
+            let ((_workspaces, terminals, runtimes), _rx) =
+                restore_listing(&snapshot, &shell, false, &["RESTORE_TEST_A"]);
+            assert!(runtimes.is_empty());
+            let terminal = terminals.values().next().expect("the placeholder terminal");
+            assert!(terminal.restore_error.is_some());
+            assert_eq!(terminal.launch_env, pairs(&[("RESTORE_TEST_A", "/a")]));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A value with a NUL byte can only come from a hand-edited file, and a process cannot be started with it. The pair is
+        /// left out and the pane starts.
+        #[tokio::test]
+        async fn a_saved_value_with_a_nul_byte_is_left_out_and_the_pane_still_starts() {
+            let dir = scratch("nul");
+            let shell = recording_shell(&dir);
+            let snapshot = session(vec![(
+                dir.clone(),
+                vec![("RESTORE_TEST_A", "a\0b"), ("RESTORE_TEST_B", "b")],
+                None,
+            )]);
+            let ((_workspaces, terminals, runtimes), _rx) = restore_listing(
+                &snapshot,
+                &shell,
+                false,
+                &["RESTORE_TEST_A", "RESTORE_TEST_B"],
+            );
+            let terminal = terminals.values().next().expect("one restored terminal");
+            assert!(
+                terminal.restore_error.is_none(),
+                "{:?}",
+                terminal.restore_error
+            );
+            assert_eq!(runtimes.len(), 1);
+            assert_eq!(terminal.launch_env, pairs(&[("RESTORE_TEST_B", "b")]));
+            assert_eq!(seen(&dir).await, "a=[] b=[b]");
+            shut_down(runtimes);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A live handoff hands the new server the snapshot the old one captured, which carries the pairs the old server's
+        /// setting lists. The new server keeps those its own setting lists on the imported terminal, so its first save writes
+        /// them and a restart after the handoff still has them. The process is the old one, so nothing is given to it.
+        #[tokio::test]
+        async fn a_handed_over_pane_remembers_the_listed_pairs_so_its_next_save_writes_them() {
+            for names in [&["RESTORE_TEST_A"][..], &[][..]] {
+                let (snapshot, _) = snapshot_with_saved_pane_history();
+                let (events, _events_rx) = mpsc::channel(32);
+                let (workspaces, terminals, runtimes) = restore(
+                    &snapshot,
+                    None,
+                    24,
+                    80,
+                    4096,
+                    test_restore_shell(),
+                    crate::config::ShellModeConfig::NonLogin,
+                    false,
+                    events.clone(),
+                    Arc::new(Notify::new()),
+                    Arc::new(RenderSignal::new()),
+                );
+                let registry = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
+                let mut handed_over =
+                    crate::persist::capture(&workspaces, &terminals, &registry, Some(0), 0);
+                handed_over.workspaces[0].tabs[0]
+                    .panes
+                    .values_mut()
+                    .next()
+                    .unwrap()
+                    .launch_env = std::collections::BTreeMap::from([
+                    ("RESTORE_TEST_A".to_string(), "/a".to_string()),
+                    ("RESTORE_TEST_B".to_string(), "b".to_string()),
+                ]);
+                let pane_id = workspaces[0].tabs[0].panes.keys().next().copied().unwrap();
+                let runtime = registry.values().next().unwrap();
+                runtime
+                    .pause_handoff_reader(std::time::Duration::from_secs(2))
+                    .unwrap();
+                let mut imports = HashMap::from([(
+                    pane_id.raw(),
+                    crate::handoff_runtime::ImportedHandoffRuntime {
+                        master_fd: runtime.duplicate_handoff_fd().unwrap(),
+                        state: runtime.handoff_runtime_state(pane_id.raw()),
+                    },
+                )]);
+                let allowed: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+                let (restored_workspaces, restored_terminals, restored_runtimes) = restore_handoff(
+                    &handed_over,
+                    4096,
+                    test_restore_shell(),
+                    crate::config::ShellModeConfig::NonLogin,
+                    &allowed,
+                    &mut imports,
+                    events,
+                    Arc::new(Notify::new()),
+                    Arc::new(RenderSignal::new()),
+                )
+                .unwrap();
+                drop(restored_runtimes);
+                drop(registry);
+
+                let terminal = restored_terminals.values().next().unwrap();
+                let expected = if names.is_empty() {
+                    Vec::new()
+                } else {
+                    pairs(&[("RESTORE_TEST_A", "/a")])
+                };
+                assert_eq!(terminal.launch_env, expected, "names {names:?}");
+
+                let mut saved = crate::persist::capture(
+                    &restored_workspaces,
+                    &restored_terminals,
+                    &crate::terminal::TerminalRuntimeRegistry::new(),
+                    Some(0),
+                    0,
+                );
+                crate::persist::annotate_launch_env(
+                    &mut saved,
+                    &restored_workspaces,
+                    &restored_terminals,
+                    &allowed,
+                );
+                let written = &saved.workspaces[0].tabs[0]
+                    .panes
+                    .values()
+                    .next()
+                    .unwrap()
+                    .launch_env;
+                let expected_map: std::collections::BTreeMap<String, String> =
+                    expected.iter().cloned().collect();
+                assert_eq!(written, &expected_map, "names {names:?}");
+            }
+        }
+    }
 }

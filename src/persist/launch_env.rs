@@ -109,3 +109,145 @@ pub fn annotate_launch_env(
 ) {
     let _ = (snapshot, workspaces, terminals, allowed);
 }
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Direction;
+
+    use super::*;
+    use crate::app::AppState;
+    use crate::layout::PaneId;
+    use crate::persist::capture;
+    use crate::terminal::TerminalRuntimeRegistry;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    fn map(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs(list).into_iter().collect()
+    }
+
+    /// A state with one workspace of two panes, whose terminals hold the launch env given for each; returns the state and the pane
+    /// ids in the order given.
+    fn state_with_panes(env: [&[(&str, &str)]; 2]) -> (AppState, [PaneId; 2]) {
+        let mut state = AppState::test_new();
+        let mut workspace = Workspace::test_new("env");
+        let first = workspace.tabs[0].root_pane;
+        let second = workspace.test_split(Direction::Horizontal);
+        state.workspaces = vec![workspace];
+        state.ensure_test_terminals();
+        state.active = Some(0);
+        for (pane, env) in [first, second].into_iter().zip(env) {
+            let terminal_id = state.workspaces[0].terminal_id(pane).cloned().unwrap();
+            state.terminals.get_mut(&terminal_id).unwrap().launch_env = pairs(env);
+        }
+        (state, [first, second])
+    }
+
+    fn annotated(state: &AppState, allowed: &[String]) -> SessionSnapshot {
+        let mut snapshot = capture(
+            &state.workspaces,
+            &state.terminals,
+            &TerminalRuntimeRegistry::new(),
+            state.active,
+            state.selected,
+        );
+        annotate_launch_env(&mut snapshot, &state.workspaces, &state.terminals, allowed);
+        snapshot
+    }
+
+    fn saved_env(snapshot: &SessionSnapshot, pane: PaneId) -> BTreeMap<String, String> {
+        snapshot.workspaces[0].tabs[0].panes[&pane.raw()]
+            .launch_env
+            .clone()
+    }
+
+    /// With the setting listing `ZDOTDIR`, a save writes that pair and never the one whose name is not listed. The value of the
+    /// pair that is not listed must not reach the file in any form.
+    #[test]
+    fn a_save_writes_the_listed_pairs_and_never_the_others() {
+        let (state, [first, _]) = state_with_panes([
+            &[("SECRET", "s3cr3t-value"), ("ZDOTDIR", "/a")],
+            &[("SECRET", "s3cr3t-value")],
+        ]);
+        let snapshot = annotated(&state, &names(&["ZDOTDIR"]));
+        assert_eq!(saved_env(&snapshot, first), map(&[("ZDOTDIR", "/a")]));
+        let text = serde_json::to_string(&snapshot).unwrap();
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(!text.contains("s3cr3t-value"), "{text}");
+    }
+
+    /// The default is upstream's behaviour: with no names nothing is written, and a snapshot that holds no pair has no key at all,
+    /// so a save without the setting is byte for byte what it was.
+    #[test]
+    fn with_no_names_a_save_carries_no_launch_env_key_at_all() {
+        let (state, _) = state_with_panes([&[("ZDOTDIR", "/a")], &[("LANG", "C")]]);
+        let text = serde_json::to_string(&annotated(&state, &[])).unwrap();
+        assert!(!text.contains("launch_env"), "{text}");
+        assert!(!text.contains("ZDOTDIR"), "{text}");
+    }
+
+    /// A pane that holds none of the listed names carries no key, and each pane keeps its own pairs.
+    #[test]
+    fn each_pane_keeps_its_own_listed_pairs_and_a_pane_without_any_has_no_key() {
+        let (state, [first, second]) = state_with_panes([
+            &[("ZDOTDIR", "/a"), ("LANG", "C")],
+            &[("TERM_PROGRAM", "x")],
+        ]);
+        let snapshot = annotated(&state, &names(&["LANG", "ZDOTDIR", "NOT_THERE"]));
+        assert_eq!(
+            saved_env(&snapshot, first),
+            map(&[("LANG", "C"), ("ZDOTDIR", "/a")])
+        );
+        assert!(saved_env(&snapshot, second).is_empty());
+        let text =
+            serde_json::to_string(&snapshot.workspaces[0].tabs[0].panes[&second.raw()]).unwrap();
+        assert!(!text.contains("launch_env"), "{text}");
+    }
+
+    /// The pairs are written as a map sorted by name, so the file is the same whatever order the variables were given in.
+    #[test]
+    fn the_saved_pairs_are_sorted_by_name() {
+        let (state, [first, _]) = state_with_panes([&[("ZZ", "1"), ("AA", "2"), ("MM", "3")], &[]]);
+        let snapshot = annotated(&state, &names(&["MM", "ZZ", "AA"]));
+        let text =
+            serde_json::to_string(&snapshot.workspaces[0].tabs[0].panes[&first.raw()]).unwrap();
+        assert!(
+            text.contains(r#""launch_env":{"AA":"2","MM":"3","ZZ":"1"}"#),
+            "{text}"
+        );
+    }
+
+    /// What a restore hands the process: the listed names only, whatever the file holds.
+    #[test]
+    fn a_restore_gives_back_only_the_saved_pairs_the_list_still_names() {
+        let saved = map(&[("A", "1"), ("B", "2"), ("C", "3")]);
+        assert_eq!(
+            restored_pairs(&saved, &names(&["A", "C"])),
+            pairs(&[("A", "1"), ("C", "3")])
+        );
+        assert_eq!(
+            restored_pairs(&saved, &names(&["B", "NOT_SAVED"])),
+            pairs(&[("B", "2")])
+        );
+        assert!(restored_pairs(&saved, &[]).is_empty());
+        assert!(restored_pairs(&BTreeMap::new(), &names(&["A"])).is_empty());
+    }
+
+    /// A value with a NUL byte can only come from a hand-edited file, and a process cannot be started with it.
+    #[test]
+    fn a_restore_leaves_out_a_value_a_process_cannot_be_started_with() {
+        let saved = map(&[("A", "x\0y"), ("B", "ok")]);
+        assert_eq!(
+            restored_pairs(&saved, &names(&["A", "B"])),
+            pairs(&[("B", "ok")])
+        );
+    }
+}
