@@ -18,7 +18,9 @@ pub use self::launch_env::{annotate_launch_env, RestorePaneLaunchEnv};
 pub(crate) use self::restore::restored_worktree_space_membership;
 #[cfg(unix)]
 pub use self::restore::{handoff_pane_aliases, restore_handoff};
-pub use self::restore::{restore, restore_with_launch_env};
+#[cfg(test)]
+pub use self::restore::restore;
+pub use self::restore::restore_with_launch_env;
 pub use self::snapshot::{
     annotate_ended_agent_panes, capture, capture_history, DirectionSnapshot, LayoutSnapshot,
     SessionHistorySnapshot, SessionSnapshot, TabSnapshot, WorkspaceSnapshot,

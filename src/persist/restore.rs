@@ -65,7 +65,9 @@ type RestoredTab = (
 );
 type RestoreFailures<T> = (T, usize);
 
-/// Restore workspaces from a snapshot. Each pane gets a fresh shell in its saved cwd.
+/// Restore workspaces from a snapshot. Each pane gets a fresh shell in its saved cwd. The server restores through
+/// `restore_with_launch_env`; this form, which gives back no launch-env variables, is what the tests call.
+#[cfg(test)]
 pub fn restore(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -95,8 +97,10 @@ pub fn restore(
     )
 }
 
-/// Like `restore`, and a pane that was saved with launch-env variables gets back those whose names `launch_env_names` lists
-/// (`[session] restore_pane_launch_env`). `restore` passes no names, so it gives back none.
+/// Restore workspaces from a snapshot. Each pane gets a fresh shell in its saved cwd, and a pane that was saved with
+/// launch-env variables gets back those whose names `launch_env_names` lists (`[session] restore_pane_launch_env`).
+// The restore functions take one argument more than the threshold: the names the restore gives back.
+#[allow(clippy::too_many_arguments)]
 pub fn restore_with_launch_env(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -224,6 +228,7 @@ fn collect_layout_snapshot_pane_ids(node: &LayoutSnapshot, ids: &mut Vec<u32>) {
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn restore_with_imports_strict(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -266,6 +271,7 @@ fn restore_with_imports_strict(
     Ok(restored)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn restore_with_imports(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
@@ -297,6 +303,7 @@ fn restore_with_imports(
     .0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn restore_with_imports_and_failures(
     snapshot: &SessionSnapshot,
     history: Option<&SessionHistorySnapshot>,
