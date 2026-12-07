@@ -1057,3 +1057,6 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod close_when_resumed_agent_exits_tests;
+
+#[cfg(all(test, unix))]
+mod resume_command_leading_space_tests;
