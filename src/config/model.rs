@@ -450,6 +450,11 @@ pub struct SessionConfig {
     /// upstream: a restored pane starts with none of its launch env). Only the listed names are written to session.json. A save
     /// and a restore follow the live value. A bad value is reported by `herdr config check` and keeps the other settings.
     pub restore_pane_launch_env: crate::persist::RestorePaneLaunchEnv,
+    /// The command a server restart types into a pane's shell to resume an agent starts with one space, so a shell that leaves
+    /// space-led lines out of its history (zsh `hist_ignore_space`, bash `HISTCONTROL=ignorespace`, fish) does not record it.
+    /// Default: false (as upstream: the command is typed exactly as before). Read when each resume command is typed. A bad value
+    /// is reported by `herdr config check` and keeps the other settings.
+    pub resume_command_leading_space: crate::agent_resume::ResumeLeadingSpace,
 }
 
 fn default_stop_timeout_ms() -> u64 {
@@ -466,6 +471,7 @@ impl Default for SessionConfig {
             close_pane_when_resumed_agent_exits: crate::agent_resume::CloseResumedPane::default(),
             skip_ended_agent_panes_on_restore: crate::agent_resume::SkipEndedPanes::default(),
             restore_pane_launch_env: crate::persist::RestorePaneLaunchEnv::default(),
+            resume_command_leading_space: crate::agent_resume::ResumeLeadingSpace::default(),
         }
     }
 }
@@ -1995,6 +2001,43 @@ stop_timeout_ms = 5000
                 "{diagnostics:?}"
             );
         }
+    }
+
+    /// The default is upstream's behaviour (off). A wrong type is that key's problem alone: if it were a parse error, herdr would
+    /// fall back to the defaults for every setting in the file, and one of them can be the program name it detects the Pi agent by.
+    #[test]
+    fn resume_command_leading_space_defaults_off_parses_and_a_bad_value_resets_nothing_else() {
+        let default_config: Config = toml::from_str("").unwrap();
+        assert!(!default_config
+            .session
+            .resume_command_leading_space
+            .enabled());
+        assert!(default_config.collect_diagnostics().is_empty());
+
+        for (value, enabled) in [("true", true), ("false", false)] {
+            let config: Config = toml::from_str(&format!(
+                "[session]\nresume_command_leading_space = {value}\n"
+            ))
+            .unwrap();
+            assert_eq!(
+                config.session.resume_command_leading_space.enabled(),
+                enabled,
+                "{value}"
+            );
+            assert!(config.collect_diagnostics().is_empty(), "{value}");
+        }
+
+        let config: Config = toml::from_str(
+            "[session]\nresume_command_leading_space = \"yes\"\nstop_timeout_ms = 5000\n[agent]\npi_program = \"custom-pi\"\n",
+        )
+        .expect("a bad value must not fail the whole config");
+        assert!(!config.session.resume_command_leading_space.enabled());
+        assert_eq!(config.session.stop_timeout_ms, 5000);
+        assert_eq!(config.agent.pi_program, "custom-pi");
+        assert_eq!(
+            config.collect_diagnostics(),
+            vec!["session.resume_command_leading_space must be true or false (got string); keeping it off".to_string()]
+        );
     }
 
     #[test]

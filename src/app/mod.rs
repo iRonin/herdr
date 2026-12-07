@@ -608,6 +608,7 @@ impl App {
                 .session
                 .skip_ended_agent_panes_on_restore
                 .enabled(),
+            resume_command_leading_space: config.session.resume_command_leading_space.enabled(),
             restore_pane_launch_env: config.session.restore_pane_launch_env.names().to_vec(),
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
@@ -1007,6 +1008,8 @@ impl App {
                 config.session.close_pane_when_resumed_agent_exits.enabled();
             self.state.skip_ended_agent_panes_on_restore =
                 config.session.skip_ended_agent_panes_on_restore.enabled();
+            self.state.resume_command_leading_space =
+                config.session.resume_command_leading_space.enabled();
             self.state.restore_pane_launch_env =
                 config.session.restore_pane_launch_env.names().to_vec();
         }

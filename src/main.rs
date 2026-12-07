@@ -472,6 +472,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # drops panes keeps a copy of the old session.json in session-backups. Read when the server starts.
 # skip_ended_agent_panes_on_restore = false
 
+# Start the command a server restart types into a pane's shell to resume an agent with one space, so
+# a shell that leaves lines that start with a space out of its history does not record it: zsh with
+# hist_ignore_space, bash with HISTCONTROL=ignorespace or ignoreboth, fish. Whether a line is left
+# out is that shell's setting, not herdr's. Read when each resume command is typed.
+# resume_command_leading_space = false
+
 # The names of the launch-env variables (`--env NAME=value` on `herdr tab create`, `pane split` and
 # `workspace create`) that a pane keeps across a server restart. Only the names listed here are
 # written to session.json and given back to the restored pane's shell; any other variable a pane was
