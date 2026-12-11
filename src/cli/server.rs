@@ -54,6 +54,13 @@ fn server_stop(args: &[String]) -> std::io::Result<i32> {
     }
 }
 
+/// How long `server start` waits for the server to answer. A server restores every saved pane before its client socket binds,
+/// and a default server with a large saved layout took 13 to 15 seconds to do it (measured from its log, from the first line to
+/// "herdr server started"). A login start also runs on a machine that is busy starting everything else. A window's client waits
+/// 15 seconds (`autodetect::SERVER_READY_TIMEOUT`, upstream's value, left as it is); the same wait here would report a failure for
+/// a server that is coming up.
+const SERVER_START_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Starts this session's server in the background when none answers, waits until it answers, and attaches nothing: no
 /// terminal is needed. The server is started the way a window's client starts it (`spawn_server_daemon`), so on macOS it is
 /// a launchd job of its own and this command's process holds nothing once it has exited.
@@ -71,10 +78,10 @@ fn server_start(args: &[String]) -> std::io::Result<i32> {
     match start_server_with(
         crate::server::autodetect::is_server_listening,
         crate::server::autodetect::spawn_server_daemon,
-        || {
+        |timeout| {
             crate::server::autodetect::wait_for_server_socket(
                 &crate::server::socket_paths::client_socket_path(),
-                crate::server::autodetect::SERVER_READY_TIMEOUT,
+                timeout,
             )
         },
     ) {
@@ -90,13 +97,13 @@ fn server_start(args: &[String]) -> std::io::Result<i32> {
 fn start_server_with(
     is_listening: impl FnOnce() -> std::io::Result<bool>,
     spawn_server: impl FnOnce() -> std::io::Result<u32>,
-    wait_until_ready: impl FnOnce() -> std::io::Result<()>,
+    wait_until_ready: impl FnOnce(std::time::Duration) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if is_listening()? {
         return Ok(());
     }
     spawn_server()?;
-    wait_until_ready()
+    wait_until_ready(SERVER_START_READY_TIMEOUT)
 }
 
 fn server_restart(args: &[String]) -> std::io::Result<i32> {
@@ -456,7 +463,7 @@ mod tests {
                 events.borrow_mut().push("spawn");
                 Ok(0)
             },
-            || {
+            |_| {
                 events.borrow_mut().push("wait");
                 Ok(())
             },
@@ -471,7 +478,7 @@ mod tests {
         start_server_with(
             || Ok(true),
             || panic!("a server already answers; none may be spawned"),
-            || panic!("a server already answers; there is nothing to wait for"),
+            |_| panic!("a server already answers; there is nothing to wait for"),
         )
         .unwrap();
     }
@@ -485,7 +492,7 @@ mod tests {
                     "failed to spawn herdr server: denied",
                 ))
             },
-            || panic!("no server was spawned; there is nothing to wait for"),
+            |_| panic!("no server was spawned; there is nothing to wait for"),
         )
         .unwrap_err();
 
@@ -497,11 +504,33 @@ mod tests {
         let err = start_server_with(
             || Ok(false),
             || Ok(0),
-            || Err(std::io::Error::other("server did not become ready")),
+            |_| Err(std::io::Error::other("server did not become ready")),
         )
         .unwrap_err();
 
         assert!(err.to_string().contains("did not become ready"), "{err}");
+    }
+
+    #[test]
+    fn server_start_waits_longer_than_a_window_client_does() {
+        let waited = std::cell::Cell::new(std::time::Duration::ZERO);
+
+        start_server_with(
+            || Ok(false),
+            || Ok(0),
+            |timeout| {
+                waited.set(timeout);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        // A default server with a large saved layout needs about 15 seconds before it answers, and a window's client waits 15.
+        assert!(
+            waited.get() >= std::time::Duration::from_secs(60),
+            "server start waited only {:?}",
+            waited.get()
+        );
     }
 
     #[test]

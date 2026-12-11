@@ -1,6 +1,7 @@
 //! `herdr server start`, end to end with the real binary: it starts the session's server in the background when none answers,
-//! waits until the server answers, and exits 0; with a server already answering it starts nothing and exits 0; any failure is
-//! exit 1 with one plain line on stderr.
+//! waits until the server answers, and exits 0; with a server already answering it starts nothing and exits 0. The failure exit
+//! (1, with one plain line) and the length of the wait are pinned by the unit tests in `src/cli/server.rs`: a failing start would
+//! cost the command's whole wait here.
 //!
 //! The server is started by the command itself and ends up detached, so the test does not hold it as a child. It finds the
 //! server by its runtime dir (`support::herdr_server_pids_for_runtime_dir`), registers it with the test cleanup, and stops it
@@ -18,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Longer than the command's own wait for the server (15 s), so a slow start is reported by the command and not by this test.
+/// How long the test lets the command run. A sandbox server answers within a second or two; the command itself would wait up to
+/// 120 s for a server that never comes, so a command still running after this long has failed, and the test says so at once.
 const START_LIMIT: Duration = Duration::from_secs(45);
 
 /// Where the command is pointed at a server, the three ways an operator does it.
@@ -312,28 +314,4 @@ fn start_with_the_session_flag_starts_that_sessions_server() {
 #[test]
 fn start_with_herdr_session_starts_that_sessions_server() {
     a_named_session_gets_its_own_server(Target::SessionEnv("login"));
-}
-
-/// A server that cannot come up is a failed start: exit 1, one plain line on stderr, nothing on stdout, nothing left running.
-/// The socket is longer than the kernel's 104-byte limit, so the server it starts cannot bind it and ends. The command waits
-/// out its 15 seconds for an answer that never comes.
-#[test]
-fn a_start_that_fails_exits_1_with_one_plain_line() {
-    let world = World::new();
-    let target = Target::Socket(world.runtime_dir.join("x".repeat(110)).join("herdr.sock"));
-    world.assert_no_server(&target);
-
-    let run = world.run(&target, &["server", "start"]);
-    assert_eq!(run.code, Some(1), "{run:?}");
-    assert_eq!(run.stdout, "", "{run:?}");
-    let lines: Vec<&str> = run.stderr.lines().collect();
-    assert_eq!(lines.len(), 1, "{run:?}");
-    assert!(!lines[0].trim().is_empty(), "{run:?}");
-
-    world.adopt_servers();
-    let deadline = Instant::now() + WAIT;
-    while !world.server_pids().is_empty() {
-        assert!(Instant::now() < deadline, "a server is still running");
-        std::thread::sleep(Duration::from_millis(25));
-    }
 }
