@@ -442,6 +442,7 @@ mod tests {
             &["machine", "remove", "mac"],
             &["session", "delete", "default"],
             &["server", "live-handoff"],
+            &["server", "start"],
             &["agent", "attach", "w4:p1"],
             &["terminal", "attach", "w4:p1"],
             &["terminal", "session", "control", "w4:p1"],

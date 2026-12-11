@@ -12,6 +12,7 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
 
     match subcommand {
         "stop" => server_stop(&args[1..]).map(Some),
+        "start" => server_start(&args[1..]).map(Some),
         "restart" => server_restart(&args[1..]).map(Some),
         "live-handoff" => server_live_handoff(&args[1..]).map(Some),
         "--handoff-import" => Ok(None),
@@ -51,6 +52,51 @@ fn server_stop(args: &[String]) -> std::io::Result<i32> {
             Ok(1)
         }
     }
+}
+
+/// Starts this session's server in the background when none answers, waits until it answers, and attaches nothing: no
+/// terminal is needed. The server is started the way a window's client starts it (`spawn_server_daemon`), so on macOS it is
+/// a launchd job of its own and this command's process holds nothing once it has exited.
+fn server_start(args: &[String]) -> std::io::Result<i32> {
+    if !args.is_empty() {
+        eprintln!("usage: herdr server start");
+        return Ok(2);
+    }
+
+    if super::target::is_remote() {
+        eprintln!("usage: herdr server start starts this machine's own server; it cannot start one on a remote machine");
+        return Ok(2);
+    }
+
+    match start_server_with(
+        crate::server::autodetect::is_server_listening,
+        crate::server::autodetect::spawn_server_daemon,
+        || {
+            crate::server::autodetect::wait_for_server_socket(
+                &crate::server::socket_paths::client_socket_path(),
+                crate::server::autodetect::SERVER_READY_TIMEOUT,
+            )
+        },
+    ) {
+        Ok(()) => Ok(0),
+        Err(err) => {
+            eprintln!("herdr server start: {err}");
+            Ok(1)
+        }
+    }
+}
+
+/// A server that already answers is left alone: nothing is spawned and nothing is waited for.
+fn start_server_with(
+    is_listening: impl FnOnce() -> std::io::Result<bool>,
+    spawn_server: impl FnOnce() -> std::io::Result<u32>,
+    wait_until_ready: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if is_listening()? {
+        return Ok(());
+    }
+    spawn_server()?;
+    wait_until_ready()
 }
 
 fn server_restart(args: &[String]) -> std::io::Result<i32> {
@@ -381,6 +427,7 @@ fn print_server_help() {
     eprintln!("  herdr server                run as headless server");
     #[cfg(windows)]
     eprintln!("  herdr server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");
+    eprintln!("  herdr server start          start the server in the background if none answers; wait until it answers");
     eprintln!("  herdr server stop           stop the running server via the API socket");
     eprintln!(
         "  herdr server restart        stop, start, and attach (run from outside the target session)"
@@ -395,6 +442,72 @@ fn print_server_help() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_start_with_no_server_spawns_one_then_waits_for_it() {
+        let events = std::cell::RefCell::new(Vec::new());
+
+        start_server_with(
+            || {
+                events.borrow_mut().push("probe");
+                Ok(false)
+            },
+            || {
+                events.borrow_mut().push("spawn");
+                Ok(0)
+            },
+            || {
+                events.borrow_mut().push("wait");
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(*events.borrow(), ["probe", "spawn", "wait"]);
+    }
+
+    #[test]
+    fn server_start_leaves_an_answering_server_alone() {
+        start_server_with(
+            || Ok(true),
+            || panic!("a server already answers; none may be spawned"),
+            || panic!("a server already answers; there is nothing to wait for"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn server_start_that_cannot_spawn_fails_without_waiting() {
+        let err = start_server_with(
+            || Ok(false),
+            || {
+                Err(std::io::Error::other(
+                    "failed to spawn herdr server: denied",
+                ))
+            },
+            || panic!("no server was spawned; there is nothing to wait for"),
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("denied"), "{err}");
+    }
+
+    #[test]
+    fn server_start_that_never_answers_fails_with_the_wait_error() {
+        let err = start_server_with(
+            || Ok(false),
+            || Ok(0),
+            || Err(std::io::Error::other("server did not become ready")),
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("did not become ready"), "{err}");
+    }
+
+    #[test]
+    fn server_start_takes_no_arguments() {
+        assert_eq!(server_start(&["--now".to_string()]).unwrap(), 2);
+    }
 
     #[test]
     fn server_restart_stops_before_starting_and_attaching() {

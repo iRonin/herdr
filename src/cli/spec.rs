@@ -159,6 +159,9 @@ fn channel_command() -> Command {
 fn server_command() -> Command {
     let command = Command::new("server")
         .about("Run or control the headless server")
+        .subcommand(
+            Command::new("start").about("Start the server in the background if none answers"),
+        )
         .subcommand(Command::new("stop").about("Stop the running server"))
         .subcommand(
             Command::new("restart")
@@ -1128,6 +1131,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn spec_includes_server_start() {
+        let cmd = super::command();
+        let start = command_path(&cmd, &["server", "start"]);
+
+        assert_eq!(
+            start.get_about().map(ToString::to_string).as_deref(),
+            Some("Start the server in the background if none answers")
+        );
     }
 
     #[test]
