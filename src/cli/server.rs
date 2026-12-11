@@ -70,11 +70,6 @@ fn server_start(args: &[String]) -> std::io::Result<i32> {
         return Ok(2);
     }
 
-    if super::target::is_remote() {
-        eprintln!("usage: herdr server start starts this machine's own server; it cannot start one on a remote machine");
-        return Ok(2);
-    }
-
     match start_server_with(
         crate::server::autodetect::is_server_listening,
         crate::server::autodetect::spawn_server_daemon,
@@ -85,7 +80,12 @@ fn server_start(args: &[String]) -> std::io::Result<i32> {
             )
         },
     ) {
-        Ok(()) => Ok(0),
+        Ok(spawned) => {
+            if let Some(notice) = spawned.and_then(direct_start_notice) {
+                eprintln!("{notice}");
+            }
+            Ok(0)
+        }
         Err(err) => {
             eprintln!("herdr server start: {err}");
             Ok(1)
@@ -93,17 +93,29 @@ fn server_start(args: &[String]) -> std::io::Result<i32> {
     }
 }
 
-/// A server that already answers is left alone: nothing is spawned and nothing is waited for.
+/// On macOS `spawn_server_daemon` returns 0 when launchd started the server and the child's pid when launchd refused the job and
+/// the server was started directly instead. A directly started server belongs to the launchd job that ran this command (a login
+/// item's), which is what starting through launchd avoids, so the command says so on stderr. Other platforms always return a
+/// child's pid and have nothing to say.
+fn direct_start_notice(pid: u32) -> Option<&'static str> {
+    (cfg!(target_os = "macos") && pid != 0).then_some(
+        "herdr server start: launchd did not take the server; started it directly instead (it shares this command's launchd job)",
+    )
+}
+
+/// A server that already answers is left alone: nothing is spawned and nothing is waited for. Otherwise the result is the pid
+/// that `spawn_server_daemon` returned.
 fn start_server_with(
     is_listening: impl FnOnce() -> std::io::Result<bool>,
     spawn_server: impl FnOnce() -> std::io::Result<u32>,
     wait_until_ready: impl FnOnce(std::time::Duration) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<u32>> {
     if is_listening()? {
-        return Ok(());
+        return Ok(None);
     }
-    spawn_server()?;
-    wait_until_ready(SERVER_START_READY_TIMEOUT)
+    let pid = spawn_server()?;
+    wait_until_ready(SERVER_START_READY_TIMEOUT)?;
+    Ok(Some(pid))
 }
 
 fn server_restart(args: &[String]) -> std::io::Result<i32> {
@@ -454,14 +466,14 @@ mod tests {
     fn server_start_with_no_server_spawns_one_then_waits_for_it() {
         let events = std::cell::RefCell::new(Vec::new());
 
-        start_server_with(
+        let spawned = start_server_with(
             || {
                 events.borrow_mut().push("probe");
                 Ok(false)
             },
             || {
                 events.borrow_mut().push("spawn");
-                Ok(0)
+                Ok(4242)
             },
             |_| {
                 events.borrow_mut().push("wait");
@@ -471,16 +483,36 @@ mod tests {
         .unwrap();
 
         assert_eq!(*events.borrow(), ["probe", "spawn", "wait"]);
+        assert_eq!(spawned, Some(4242), "the pid of the spawned server is lost");
     }
 
     #[test]
     fn server_start_leaves_an_answering_server_alone() {
-        start_server_with(
+        let spawned = start_server_with(
             || Ok(true),
             || panic!("a server already answers; none may be spawned"),
             |_| panic!("a server already answers; there is nothing to wait for"),
         )
         .unwrap();
+
+        assert_eq!(spawned, None);
+    }
+
+    #[test]
+    fn a_direct_start_is_reported_on_macos_only() {
+        // pid 0 is a server that launchd started: nothing to say on any platform.
+        assert_eq!(direct_start_notice(0), None);
+        // A child's pid is a server started directly. Linux always returns one, so it must stay silent there.
+        let notice = direct_start_notice(4242);
+        assert_eq!(notice.is_some(), cfg!(target_os = "macos"), "{notice:?}");
+        if let Some(notice) = notice {
+            assert!(notice.starts_with("herdr server start: "), "{notice}");
+            assert!(
+                notice.contains("launchd did not take the server"),
+                "{notice}"
+            );
+            assert!(!notice.contains('\n'), "{notice}");
+        }
     }
 
     #[test]

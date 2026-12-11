@@ -1,7 +1,9 @@
 //! `herdr server start`, end to end with the real binary: it starts the session's server in the background when none answers,
-//! waits until the server answers, and exits 0; with a server already answering it starts nothing and exits 0. The failure exit
-//! (1, with one plain line) and the length of the wait are pinned by the unit tests in `src/cli/server.rs`: a failing start would
-//! cost the command's whole wait here.
+//! waits until the server answers, and exits 0; with a server already answering it exits 0 and the same server keeps serving.
+//! A failing start is not run here: it would cost the command's whole 120 s wait in every gate run. The unit tests in
+//! `src/cli/server.rs` pin that the spawn and wait errors reach the caller and that the 120 s constant is the wait handed to the
+//! waiter. Nothing tests the mapping of an error to exit 1 with one stderr line, or the closure that gives that wait to the
+//! socket check.
 //!
 //! The server is started by the command itself and ends up detached, so the test does not hold it as a child. It finds the
 //! server by its runtime dir (`support::herdr_server_pids_for_runtime_dir`), registers it with the test cleanup, and stops it
@@ -60,7 +62,7 @@ impl World {
         fs::create_dir_all(&base).unwrap();
         let base = fs::canonicalize(base).unwrap();
         let config_home = base.join("c");
-        let runtime_dir = base.join("r");
+        let runtime_dir = base.join("runtime");
         let data_dir = config_home.join(if cfg!(debug_assertions) {
             "herdr-dev"
         } else {
