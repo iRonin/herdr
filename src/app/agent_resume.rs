@@ -297,7 +297,13 @@ impl App {
 
         // Read here, when the command is typed: the plan can start long after the restore.
         let ends_with_agent = self.resume_close_suffix(pane_id, &terminal_id, &plan.agent);
-        let mut input = resume_command;
+        let mut input = String::new();
+        // One space in front keeps the line out of the history of a shell that leaves space-led lines out of it
+        // (`[session] resume_command_leading_space`). With the setting off the bytes are the command exactly as upstream types it.
+        if self.state.resume_command_leading_space {
+            input.push(' ');
+        }
+        input.push_str(&resume_command);
         if let Some(suffix) = ends_with_agent {
             input.push_str(suffix);
         }
@@ -1025,3 +1031,6 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod close_when_resumed_agent_exits_tests;
+
+#[cfg(all(test, unix))]
+mod resume_command_leading_space_tests;

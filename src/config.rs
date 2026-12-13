@@ -129,6 +129,12 @@ impl Config {
                     .problem()
                     .map(str::to_string),
             )
+            .chain(
+                self.session
+                    .resume_command_leading_space
+                    .problem()
+                    .map(str::to_string),
+            )
             .collect()
     }
 

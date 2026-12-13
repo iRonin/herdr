@@ -274,6 +274,11 @@ pub struct SessionConfig {
     /// leaving an idle shell. Default: false (as upstream). A crash, a signal or a shell herdr does not know keeps the pane.
     /// A bad value is reported by `herdr config check` and keeps the other settings.
     pub close_pane_when_resumed_agent_exits: crate::agent_resume::CloseResumedPane,
+    /// The command a server restart types into a pane's shell to resume an agent starts with one space, so a shell that leaves
+    /// space-led lines out of its history (zsh `hist_ignore_space`, bash `HISTCONTROL=ignorespace`, fish) does not record it.
+    /// Default: false (as upstream: the command is typed exactly as before). Read when each resume command is typed. A bad value
+    /// is reported by `herdr config check` and keeps the other settings.
+    pub resume_command_leading_space: crate::agent_resume::ResumeLeadingSpace,
 }
 
 impl Default for SessionConfig {
@@ -282,6 +287,7 @@ impl Default for SessionConfig {
             resume_agents_on_restore: true,
             startup_per_agent_delay_ms: 100,
             close_pane_when_resumed_agent_exits: crate::agent_resume::CloseResumedPane::default(),
+            resume_command_leading_space: crate::agent_resume::ResumeLeadingSpace::default(),
         }
     }
 }
@@ -1525,6 +1531,43 @@ startup_per_agent_delay_ms = 0
                 "{diagnostics:?}"
             );
         }
+    }
+
+    /// The default is upstream's behaviour (off). A wrong type is that key's problem alone: if it were a parse error, herdr would
+    /// fall back to the defaults for every setting in the file, the other settings beside it included.
+    #[test]
+    fn resume_command_leading_space_defaults_off_parses_and_a_bad_value_resets_nothing_else() {
+        let default_config: Config = toml::from_str("").unwrap();
+        assert!(!default_config
+            .session
+            .resume_command_leading_space
+            .enabled());
+        assert!(default_config.collect_diagnostics().is_empty());
+
+        for (value, enabled) in [("true", true), ("false", false)] {
+            let config: Config = toml::from_str(&format!(
+                "[session]\nresume_command_leading_space = {value}\n"
+            ))
+            .unwrap();
+            assert_eq!(
+                config.session.resume_command_leading_space.enabled(),
+                enabled,
+                "{value}"
+            );
+            assert!(config.collect_diagnostics().is_empty(), "{value}");
+        }
+
+        let config: Config = toml::from_str(
+            "[session]\nresume_command_leading_space = \"yes\"\nstartup_per_agent_delay_ms = 0\nclose_pane_when_resumed_agent_exits = true\n",
+        )
+        .expect("a bad value must not fail the whole config");
+        assert!(!config.session.resume_command_leading_space.enabled());
+        assert_eq!(config.session.startup_per_agent_delay_ms, 0);
+        assert!(config.session.close_pane_when_resumed_agent_exits.enabled());
+        assert_eq!(
+            config.collect_diagnostics(),
+            vec!["session.resume_command_leading_space must be true or false (got string); keeping it off".to_string()]
+        );
     }
 
     #[test]

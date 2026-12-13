@@ -582,6 +582,17 @@ With the setting on, Herdr types `<resume command> && exit` into the pane's shel
 - A server stop does not drop the Agent from the saved layout. `herdr server stop` and `herdr server restart` save the layout before any pane is signalled, and so does a host shutdown or restart that Herdr is told about. When panes are ended from outside with no such notice, keeping them in the saved layout is best effort: it holds only if the server stops within five seconds of the pane's end and nothing else in the session changed in between. A pane that closed because its Agent ended normally less than five seconds before the server stops can come back at the next start, and its Agent is resumed. That save holds the layout only, without the pane screens (`[experimental] pane_history`): the next regular save, within five seconds, writes both. A stop before it still restores every pane, but when the layout changed since the last full save the saved screens no longer match it and are ignored once, so the restored panes start with empty screens.
 - A value that is not `true` or `false` is reported by `herdr config check`, keeps the setting off, and does not affect other settings.
 
+## Keeping the resume command out of your shell history
+
+A server restart resumes an Agent by typing its resume command into the pane's shell, and the shell records that line in its history, so every restart adds one line per Agent to your history. To keep those lines out, set:
+
+```toml
+[session]
+resume_command_leading_space = true
+```
+
+The default is `false`, which changes nothing. With `true`, Herdr types one space before the resume command. zsh (`setopt hist_ignore_space`, which oh-my-zsh sets), bash (`HISTCONTROL=ignorespace` or `ignoreboth`) and fish (unless you define your own `fish_should_add_to_history`) leave such a line out of their history. Whether the line is left out is the shell's setting: Herdr cannot see or change it. Only the resume command that a server restart types is affected, and the setting is read each time one is typed. A value that is not `true` or `false` is reported by `herdr config check`, keeps the setting off, and does not affect other settings.
+
 ## IME cursor tracking
 
 On macOS, AI Agent TUIs that hide the hardware cursor can prevent native input-method candidate windows from following the focused pane. Reveal a cursor anchor for those panes with:

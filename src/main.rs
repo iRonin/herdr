@@ -406,6 +406,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # pane. Applies to bash, zsh, sh, dash and fish panes; other shells keep the pane open.
 # close_pane_when_resumed_agent_exits = false
 
+# Start the command a server restart types into a pane's shell to resume an agent with one space, so
+# a shell that leaves lines that start with a space out of its history does not record it: zsh with
+# hist_ignore_space, bash with HISTCONTROL=ignorespace or ignoreboth, fish. Whether a line is left
+# out is that shell's setting, not herdr's. Read when each resume command is typed.
+# resume_command_leading_space = false
+
 [remote]
 # Whether herdr manages the ssh config used for `herdr --remote`.
 # When true (default), herdr runs remote ssh through a generated config that

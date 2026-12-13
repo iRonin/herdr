@@ -13,7 +13,7 @@ use crate::platform::ChildExitReason;
 
 const WAIT: Duration = Duration::from_secs(30);
 
-fn test_app() -> App {
+pub(super) fn test_app() -> App {
     let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(
         &crate::config::Config::default(),
@@ -26,7 +26,7 @@ fn test_app() -> App {
     app
 }
 
-fn scratch_dir(name: &str) -> PathBuf {
+pub(super) fn scratch_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "herdr-close-resumed-{name}-{}-{}",
         std::process::id(),
@@ -40,7 +40,7 @@ fn scratch_dir(name: &str) -> PathBuf {
     std::fs::canonicalize(dir).unwrap()
 }
 
-fn remove_scratch(dir: &Path) {
+pub(super) fn remove_scratch(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -51,7 +51,7 @@ fn write_executable(path: &Path, text: &str) {
 }
 
 /// A workspace with one pane whose terminal waits to resume `argv` in `cwd`; returns the pane and terminal ids.
-fn pane_waiting_to_resume(
+pub(super) fn pane_waiting_to_resume(
     app: &mut App,
     cwd: &Path,
     argv: Vec<String>,
@@ -72,14 +72,14 @@ fn pane_waiting_to_resume(
     (pane_id, terminal_id)
 }
 
-fn shut_down_runtimes(app: &mut App) {
+pub(super) fn shut_down_runtimes(app: &mut App) {
     for (_, runtime) in app.terminal_runtimes.drain() {
         runtime.shutdown();
     }
 }
 
 /// A shell named `name` that records what is typed into it, one line per command, instead of running it.
-fn recording_shell(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
+pub(super) fn recording_shell(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
     let shells = dir.join("shells");
     std::fs::create_dir_all(&shells).unwrap();
     let typed = dir.join(format!("typed-by-{name}"));
@@ -91,7 +91,7 @@ fn recording_shell(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
     (shell, typed)
 }
 
-async fn wait_for_lines(file: &Path, lines: usize) -> String {
+pub(super) async fn wait_for_lines(file: &Path, lines: usize) -> String {
     let deadline = Instant::now() + WAIT;
     loop {
         let text = std::fs::read_to_string(file).unwrap_or_default();
@@ -127,8 +127,8 @@ async fn typed_for(name: &str, setting: bool, argv: &[&str]) -> (String, bool) {
     (text, flagged)
 }
 
-const AGENT_ARGV: [&str; 3] = ["fake-agent", "--session", "/some dir/it's.jsonl"];
-const AGENT_COMMAND: &str = "fake-agent --session '/some dir/it'\\''s.jsonl'";
+pub(super) const AGENT_ARGV: [&str; 3] = ["fake-agent", "--session", "/some dir/it's.jsonl"];
+pub(super) const AGENT_COMMAND: &str = "fake-agent --session '/some dir/it'\\''s.jsonl'";
 
 /// The default is upstream's behaviour: the command is typed exactly as it always was, and the terminal carries no flag.
 #[tokio::test]

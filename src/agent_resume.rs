@@ -131,6 +131,51 @@ impl<'de> Deserialize<'de> for CloseResumedPane {
     }
 }
 
+/// The `[session] resume_command_leading_space` setting: the command a server restart types into a pane's shell to resume an
+/// agent starts with one space, so a shell that leaves out of its history the lines that start with a space (zsh with
+/// `hist_ignore_space`, bash with `HISTCONTROL=ignorespace` or `ignoreboth`, fish) does not record it. The default, false, is
+/// upstream's behaviour: the command is typed exactly as before. Any value in the file deserializes: a bad one becomes a
+/// per-key problem (see `problem`) and the setting stays off, instead of a parse error, which would reset every setting in the
+/// file to its default (the program name herdr detects the Pi agent by included).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResumeLeadingSpace {
+    enabled: bool,
+    problem: Option<String>,
+}
+
+impl ResumeLeadingSpace {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// What is wrong with the configured value, when something is. The value in use is named in the text.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub(crate) fn from_value(value: &toml::Value) -> Self {
+        match value {
+            toml::Value::Boolean(enabled) => Self {
+                enabled: *enabled,
+                problem: None,
+            },
+            other => Self {
+                enabled: false,
+                problem: Some(format!(
+                    "session.resume_command_leading_space must be true or false (got {}); keeping it off",
+                    other.type_str()
+                )),
+            },
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ResumeLeadingSpace {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        toml::Value::deserialize(deserializer).map(|value| Self::from_value(&value))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAgentSession {
     pub source: String,

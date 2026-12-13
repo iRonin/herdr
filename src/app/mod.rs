@@ -559,6 +559,7 @@ impl App {
                 .session
                 .close_pane_when_resumed_agent_exits
                 .enabled(),
+            resume_command_leading_space: config.session.resume_command_leading_space.enabled(),
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
             new_terminal_cwd: config.terminal.new_cwd.clone(),
@@ -946,6 +947,8 @@ impl App {
         if !invalid_section("session") {
             self.state.close_pane_when_resumed_agent_exits =
                 config.session.close_pane_when_resumed_agent_exits.enabled();
+            self.state.resume_command_leading_space =
+                config.session.resume_command_leading_space.enabled();
         }
 
         if !invalid_section("session")

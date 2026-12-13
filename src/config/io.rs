@@ -384,6 +384,13 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
             .problem()
             .map(str::to_string),
     );
+    diagnostics.extend(
+        config
+            .session
+            .resume_command_leading_space
+            .problem()
+            .map(str::to_string),
+    );
 
     Ok(LoadedConfig {
         config,
