@@ -441,18 +441,22 @@ mod tests {
 
     #[test]
     fn byte_and_image_caps() {
+        // One fixed instant for every call: the caps are under test, not the consumption timeout
+        // (timeout_disables_without_unlinking_published_files covers that). With the wall clock, writing
+        // 64 MiB on a loaded machine could pass CONSUMPTION_TIMEOUT and disable the ledger mid-test.
+        let start = Instant::now();
         let mut ledger = test_ledger();
-        assert!(ledger.prepare(&[]).is_none());
+        assert!(ledger.prepare_at(&[], start).is_none());
         let mut data = vec![0; MAX_IMAGE_BYTES + 1];
-        assert!(ledger.prepare(&data).is_none());
+        assert!(ledger.prepare_at(&data, start).is_none());
         assert!(ledger.directory.is_none());
         data.pop();
         for _ in 0..MAX_BYTES / MAX_IMAGE_BYTES {
-            assert!(ledger.prepare(&data).is_some());
+            assert!(ledger.prepare_at(&data, start).is_some());
         }
-        assert!(ledger.prepare(b"x").is_none());
+        assert!(ledger.prepare_at(b"x", start).is_none());
         fs::remove_file(&ledger.pending[0].path).unwrap();
-        assert!(ledger.prepare(&data).is_some());
+        assert!(ledger.prepare_at(&data, start).is_some());
     }
 
     #[test]
