@@ -238,7 +238,8 @@ fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> 
     Ok(())
 }
 
-pub fn raise_server_nofile_limit() {}
+mod nofile;
+pub use nofile::raise_server_nofile_limit;
 
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     running_inside_wsl()
